@@ -917,6 +917,73 @@ void main() {
         expect(pEntry.stampType, isNull);
       },
     );
+
+    test(
+      'changing sensation back to dry clears effectiveFrequency and saves Frequency.none',
+      () async {
+        await db.createChart();
+        final controller = WizardController(
+          category: ObservationCategory.mucus,
+          defaultDate: defaultDate,
+          dbService: db,
+        );
+
+        controller.setSensation(Sensation.wet);
+        controller.setLubrication(true);
+        controller.setHasMucus(false);
+        controller.setFrequency(Frequency.twice);
+        expect(controller.effectiveFrequency, Frequency.twice);
+
+        // Navigate back and switch sensation to dry
+        controller.setSensation(Sensation.dry);
+        expect(controller.effectiveFrequency, Frequency.none);
+
+        await controller.saveObservation();
+
+        final cycles = await db.streamCycles().first;
+        final saved =
+            cycles.first.dailyEntries['2026-07-27']!.observations.last;
+        expect(saved.frequency, Frequency.none);
+        expect(saved.sensation, Sensation.dry);
+
+        controller.dispose();
+      },
+    );
+
+    test(
+      'changing selectedDate clears auto-defaulted time on other days, restores it on defaultDate, and preserves explicit time',
+      () {
+        final controller = WizardController(
+          category: ObservationCategory.full,
+          defaultDate: defaultDate,
+          initialHasTime: true,
+          dbService: db,
+        );
+
+        expect(controller.hasTime, isTrue);
+        expect(controller.selectedTime, const TimeOfDay(hour: 10, minute: 30));
+
+        // Switching to a different day clears auto-defaulted wall-clock time
+        controller.setSelectedDate(DateTime(2026, 7, 25));
+        expect(controller.hasTime, isFalse);
+        expect(controller.selectedTime, isNull);
+        expect(controller.combinedDateTime, DateTime(2026, 7, 25, 0, 0));
+
+        // Switching back to defaultDate restores auto-defaulted time
+        controller.setSelectedDate(DateTime(2026, 7, 27));
+        expect(controller.hasTime, isTrue);
+        expect(controller.selectedTime, const TimeOfDay(hour: 10, minute: 30));
+
+        // Explicitly picking a time preserves it across date changes
+        controller.setSelectedTime(const TimeOfDay(hour: 16, minute: 15));
+        controller.setSelectedDate(DateTime(2026, 7, 24));
+        expect(controller.hasTime, isTrue);
+        expect(controller.selectedTime, const TimeOfDay(hour: 16, minute: 15));
+        expect(controller.combinedDateTime, DateTime(2026, 7, 24, 16, 15));
+
+        controller.dispose();
+      },
+    );
   });
 }
 

@@ -1009,5 +1009,43 @@ void main() {
         expect(saved.vdrsCode, 'I');
       },
     );
+
+    testWidgets(
+      'tapping clear-time button clears time back to Add time and saves with hasTime=false',
+      (tester) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: AddObservationDialog(
+                defaultDate: DateTime(2026, 7, 27, 10, 30),
+                initialHasTime: true,
+                category: ObservationCategory.intercourse,
+                dbService: testDb,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('btn_clear_time')), findsOneWidget);
+        expect(find.byTooltip('Clear time'), findsOneWidget);
+        expect(find.text('Add time'), findsNothing);
+
+        await tester.tap(find.byKey(const Key('btn_clear_time')));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Add time'), findsOneWidget);
+        expect(find.byKey(const Key('btn_clear_time')), findsNothing);
+        expect(find.text('Date: Jul 27, 2026'), findsOneWidget);
+
+        await tester.tap(find.text('Save Observation'));
+        await tester.pumpAndSettle();
+
+        final cycles = await testDb.streamCycles().first;
+        final saved =
+            cycles.first.dailyEntries['2026-07-27']!.observations.last;
+        expect(saved.hasTime, isFalse);
+      },
+    );
   });
 }

@@ -40,12 +40,14 @@ class WizardController extends ChangeNotifier {
   final ObservationCategory category;
   final Cycle? cycle;
   final DateTime defaultDate;
+  final bool _initialHasTime;
   final DatabaseService _dbService;
 
   int _currentStepIndex = 0;
 
   late DateTime _selectedDate;
   TimeOfDay? _selectedTime;
+  bool _hasExplicitTime = false;
 
   // Bleeding (nullable so no option is pre-selected)
   bool? _hasBleeding;
@@ -88,7 +90,8 @@ class WizardController extends ChangeNotifier {
     required this.defaultDate,
     bool initialHasTime = true,
     DatabaseService? dbService,
-  }) : _dbService = dbService ?? Services.db {
+  }) : _initialHasTime = initialHasTime,
+       _dbService = dbService ?? Services.db {
     _selectedDate = DateTime(
       defaultDate.year,
       defaultDate.month,
@@ -118,7 +121,18 @@ class WizardController extends ChangeNotifier {
 
   DateTime get selectedDate => _selectedDate;
   set selectedDate(DateTime date) {
-    _selectedDate = date;
+    final normalized = DateTime(date.year, date.month, date.day);
+    _selectedDate = normalized;
+    if (!_hasExplicitTime && _initialHasTime) {
+      if (normalized.dateKey != defaultDate.dateKey) {
+        _selectedTime = null;
+      } else {
+        _selectedTime = TimeOfDay(
+          hour: defaultDate.hour,
+          minute: defaultDate.minute,
+        );
+      }
+    }
     notifyListeners();
   }
 
@@ -131,6 +145,7 @@ class WizardController extends ChangeNotifier {
 
   set selectedTime(TimeOfDay? time) {
     _selectedTime = time;
+    _hasExplicitTime = time != null;
     notifyListeners();
   }
 
@@ -139,7 +154,9 @@ class WizardController extends ChangeNotifier {
   }
 
   void clearSelectedTime() {
-    selectedTime = null;
+    _selectedTime = null;
+    _hasExplicitTime = false;
+    notifyListeners();
   }
 
   DateTime get combinedDateTime {

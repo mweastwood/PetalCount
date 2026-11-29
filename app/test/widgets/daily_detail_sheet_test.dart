@@ -53,6 +53,7 @@ void main() {
     Stream<String?>? userRoleStream,
     String? currentUserRole,
     String? currentUserId,
+    DateTime? todayOverride,
   }) {
     return MaterialApp(
       theme: ThemeData(useMaterial3: true, colorSchemeSeed: Colors.pink),
@@ -70,6 +71,7 @@ void main() {
                         userRoleStream: userRoleStream,
                         currentUserRole: currentUserRole,
                         currentUserId: currentUserId,
+                        todayOverride: todayOverride,
                       ),
                     ),
                     child: const Text('Open Daily Detail Sheet'),
@@ -83,6 +85,7 @@ void main() {
                   userRoleStream: userRoleStream,
                   currentUserRole: currentUserRole,
                   currentUserId: currentUserId,
+                  todayOverride: todayOverride,
                 ),
               ),
       ),
@@ -954,6 +957,93 @@ void main() {
         // AddObservationDialog should be displayed for the selected category
         expect(find.byType(AddObservationDialog), findsOneWidget);
         expect(find.text('Log Mucus Observation'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Add Another Observation opens AddObservationDialog with Add time when entry.date is not today',
+      (WidgetTester tester) async {
+        final entry = DailyEntry(
+          date: testDate, // Aug 3, 2026
+          resolvedVdrsCode: '0',
+          stampType: StampType.green,
+          observations: const [],
+          painLevel: 0,
+          painTypes: const [],
+          comments: '',
+        );
+
+        await tester.pumpWidget(
+          buildTestWidget(
+            entry: entry,
+            cycle: testCycle,
+            openAsBottomSheet: true,
+            todayOverride: DateTime(2026, 8, 5, 14, 20),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Open Daily Detail Sheet'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.widgetWithText(
+            FilledButton,
+            'Add Another Observation for This Day',
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Log mucus'));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(AddObservationDialog), findsOneWidget);
+        expect(find.text('Add time'), findsOneWidget);
+        expect(find.text('2:20 PM'), findsNothing);
+        expect(find.textContaining('12:00 AM'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'Add Another Observation opens AddObservationDialog with current time when entry.date is today',
+      (WidgetTester tester) async {
+        final entry = DailyEntry(
+          date: testDate, // Aug 3, 2026
+          resolvedVdrsCode: '0',
+          stampType: StampType.green,
+          observations: const [],
+          painLevel: 0,
+          painTypes: const [],
+          comments: '',
+        );
+
+        await tester.pumpWidget(
+          buildTestWidget(
+            entry: entry,
+            cycle: testCycle,
+            openAsBottomSheet: true,
+            todayOverride: DateTime(2026, 8, 3, 14, 20),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Open Daily Detail Sheet'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.widgetWithText(
+            FilledButton,
+            'Add Another Observation for This Day',
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Log bleeding'));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(AddObservationDialog), findsOneWidget);
+        expect(find.text('2:20 PM'), findsOneWidget);
+        expect(find.text('Add time'), findsNothing);
       },
     );
   });
