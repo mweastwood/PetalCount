@@ -387,7 +387,7 @@ void main() {
         expect(find.text('Code: ${obs1.vdrsCode}'), findsOneWidget);
         expect(
           find.text(
-            'Sensation: Damp | Stretch: Stretchy (1 inch or more) | Freq: Twice (x2)',
+            'Sensation: Damp | Stretch: Stretchy (1 inch or more) | Color: Clear | Consistency: Lubricative | Freq: Twice (x2)',
           ),
           findsOneWidget,
         );
@@ -402,12 +402,10 @@ void main() {
           findsOneWidget,
         );
 
-        // Check Observation 2 details
+        // Check Observation 2 details (intercourse-only does not fabricate Sensation: Dry / Stretch: None)
         expect(find.text('Code: ${obs2.vdrsCode}'), findsOneWidget);
-        expect(
-          find.text('Sensation: Dry | Stretch: None | Intercourse (I)'),
-          findsOneWidget,
-        );
+        expect(find.text('Intercourse (I)'), findsNWidgets(2));
+        expect(find.textContaining('Sensation: Dry'), findsNothing);
         expect(
           find.text(
             'Logged at ${AppDateFormats.timeOfDayPadded.format(obs2.timestamp)} by Wife',
@@ -945,11 +943,17 @@ void main() {
         );
         await tester.pumpAndSettle();
 
+        // Category picker opens first
+        expect(find.text('Log mucus'), findsOneWidget);
+        await tester.tap(find.text('Log mucus'));
+        await tester.pumpAndSettle();
+
         // Bottom sheet should be dismissed
         expect(find.byType(DailyDetailSheet), findsNothing);
 
-        // AddObservationDialog should be displayed
+        // AddObservationDialog should be displayed for the selected category
         expect(find.byType(AddObservationDialog), findsOneWidget);
+        expect(find.text('Log Mucus Observation'), findsOneWidget);
       },
     );
   });
@@ -987,7 +991,7 @@ void main() {
 
         expect(find.textContaining('Notes Summary:'), findsNothing);
         expect(find.textContaining('Notes:'), findsNothing);
-        expect(find.text('Intercourse (I)'), findsOneWidget);
+        expect(find.text('Intercourse (I)'), findsNWidgets(2));
       },
     );
 
@@ -1023,6 +1027,83 @@ void main() {
 
         expect(find.text('Notes Summary: Evening note'), findsOneWidget);
         expect(find.text('Notes: Evening note'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'omits 12:00 AM when hasTime is false, renders Pain Observation title and No Fertility Observation header',
+      (WidgetTester tester) async {
+        final painObs = Observation(
+          id: 'obs-pain-notime',
+          timestamp: DateTime(2026, 8, 3),
+          hasTime: false,
+          sensation: Sensation.dry,
+          stretch: Stretch.none,
+          colors: const [],
+          consistencies: const [],
+          bleeding: Bleeding.none,
+          painLevel: 4,
+          painTypes: const ['Cramps'],
+          userId: 'wife_uid',
+        );
+        final entry = DailyEntry(
+          date: testDate,
+          resolvedVdrsCode: '',
+          stampType: null,
+          observations: [painObs],
+          painLevel: 4,
+          painTypes: const ['Cramps'],
+          comments: '',
+        );
+
+        await tester.pumpWidget(
+          buildTestWidget(entry: entry, cycle: testCycle),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('No Fertility Observation'), findsOneWidget);
+        expect(find.text('Pain Observation'), findsOneWidget);
+        expect(find.text('Code: '), findsNothing);
+        expect(find.text('Pain: 4/10 (Cramps)'), findsOneWidget);
+        expect(find.text('Logged by Wife'), findsOneWidget);
+        expect(find.textContaining('12:00 AM'), findsNothing);
+        expect(find.textContaining('Sensation: Dry'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'renders Bleeding details with Black color and omits Sensation/Stretch on bleeding-only tile',
+      (WidgetTester tester) async {
+        final bleedObs = Observation(
+          id: 'obs-bleed-black',
+          timestamp: DateTime(2026, 8, 3, 9, 0),
+          sensation: Sensation.dry,
+          stretch: Stretch.none,
+          colors: const [],
+          consistencies: const [],
+          bleeding: Bleeding.veryLight,
+          bleedingColor: 'K',
+          userId: 'wife_uid',
+        );
+        final entry = DailyEntry(
+          date: testDate,
+          resolvedVdrsCode: 'VL-K',
+          stampType: StampType.red,
+          observations: [bleedObs],
+          painLevel: 0,
+          painTypes: const [],
+          comments: '',
+        );
+
+        await tester.pumpWidget(
+          buildTestWidget(entry: entry, cycle: testCycle),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Code: VL-K'), findsOneWidget);
+        expect(find.text('Bleeding: Very Light (Black)'), findsOneWidget);
+        expect(find.textContaining('Sensation:'), findsNothing);
+        expect(find.textContaining('Stretch:'), findsNothing);
       },
     );
   });

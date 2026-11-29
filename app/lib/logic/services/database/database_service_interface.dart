@@ -50,6 +50,7 @@ abstract class DatabaseService {
   Future<void> saveObservation({
     String? cycleId,
     required DateTime date,
+    bool hasTime = true,
     required Sensation sensation,
     required Stretch stretch,
     required List<MucusColor> colors,

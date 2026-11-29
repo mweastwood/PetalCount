@@ -9,6 +9,7 @@ export 'wizard/wizard_controller.dart'
 class AddObservationDialog extends StatefulWidget {
   final Cycle? cycle;
   final DateTime defaultDate;
+  final bool initialHasTime;
   final ObservationCategory category;
   final DatabaseService? dbService;
   final WizardController? controller;
@@ -17,6 +18,7 @@ class AddObservationDialog extends StatefulWidget {
     super.key,
     this.cycle,
     required this.defaultDate,
+    this.initialHasTime = true,
     this.category = ObservationCategory.full,
     this.dbService,
     this.controller,
@@ -45,6 +47,7 @@ class _AddObservationDialogState extends State<AddObservationDialog> {
         category: widget.category,
         cycle: widget.cycle,
         defaultDate: widget.defaultDate,
+        initialHasTime: widget.initialHasTime,
         dbService: widget.dbService,
       );
       _ownsController = true;
@@ -85,7 +88,7 @@ class _AddObservationDialogState extends State<AddObservationDialog> {
   Future<void> _pickTime() async {
     final picked = await showTimePicker(
       context: context,
-      initialTime: _controller.selectedTime,
+      initialTime: _controller.selectedTime ?? TimeOfDay.now(),
     );
     if (picked != null) {
       _controller.setSelectedTime(picked);
@@ -178,19 +181,28 @@ class _AddObservationDialogState extends State<AddObservationDialog> {
                           const SizedBox(width: 12),
                           InkWell(
                             onTap: _pickTime,
+                            borderRadius: BorderRadius.circular(6),
                             child: Row(
                               children: [
                                 Icon(
                                   Icons.access_time,
                                   size: 14,
-                                  color: theme.colorScheme.primary,
+                                  color: _controller.hasTime
+                                      ? theme.colorScheme.primary
+                                      : theme.colorScheme.onSurfaceVariant,
                                 ),
                                 const SizedBox(width: 4),
                                 Text(
-                                  _controller.selectedTime.format(context),
+                                  _controller.selectedTime != null
+                                      ? _controller.selectedTime!.format(
+                                          context,
+                                        )
+                                      : 'Add time',
                                   style: theme.textTheme.bodyMedium?.copyWith(
                                     fontWeight: FontWeight.w600,
-                                    color: theme.colorScheme.primary,
+                                    color: _controller.hasTime
+                                        ? theme.colorScheme.primary
+                                        : theme.colorScheme.onSurfaceVariant,
                                   ),
                                 ),
                               ],
@@ -415,6 +427,7 @@ class _AddObservationDialogState extends State<AddObservationDialog> {
       case WizardStep.comments:
         return ObservationSummaryStepCard(
           combinedDateTime: _controller.combinedDateTime,
+          hasTime: _controller.hasTime,
           showBleeding: _controller.showBleeding,
           hasBleeding: _controller.hasBleeding ?? false,
           bleedingFlow: _controller.bleedingFlow,
@@ -425,9 +438,9 @@ class _AddObservationDialogState extends State<AddObservationDialog> {
           hasMucus: _controller.hasMucus ?? false,
           stretch: _controller.stretch,
           selectedColors: _controller.selectedColors,
-          frequency: _controller.isHeavyOrModerateBleeding
-              ? Frequency.none
-              : _controller.frequency,
+          isGummy: _controller.isGummy,
+          isPasty: _controller.isPasty,
+          frequency: _controller.effectiveFrequency,
           showPain: _controller.showPain,
           hasPain: _controller.hasPain ?? false,
           formattedPainTypes: _controller.formattedPainTypes,

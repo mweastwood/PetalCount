@@ -9,6 +9,9 @@ part of 'observation.dart';
 _Observation _$ObservationFromJson(Map json) => _Observation(
   id: json['id'] == null ? '' : _parseStringWithDefaultEmpty(json['id']),
   timestamp: _parseTimestampFromJson(json['timestamp']),
+  hasTime: json['hasTime'] == null
+      ? true
+      : _parseBooleanWithDefaultTrue(json['hasTime']),
   sensation: json['sensation'] == null
       ? Sensation.dry
       : _parseSensationFromJson(json['sensation']),
@@ -53,6 +56,7 @@ Map<String, dynamic> _$ObservationToJson(_Observation instance) =>
     <String, dynamic>{
       'id': instance.id,
       'timestamp': _serializeTimestampToJson(instance.timestamp),
+      'hasTime': instance.hasTime,
       'sensation': _$SensationEnumMap[instance.sensation]!,
       'stretch': _$StretchEnumMap[instance.stretch]!,
       'colors': instance.colors.map((e) => _$MucusColorEnumMap[e]!).toList(),

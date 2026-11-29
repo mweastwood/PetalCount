@@ -821,6 +821,102 @@ void main() {
         expect(controller.isSaving, isFalse);
       },
     );
+
+    test(
+      'initialHasTime=false leaves selectedTime null and persists hasTime=false until set',
+      () async {
+        await db.createChart();
+        final controller = WizardController(
+          category: ObservationCategory.mucus,
+          defaultDate: DateTime(2026, 7, 26),
+          initialHasTime: false,
+          dbService: db,
+        );
+
+        expect(controller.selectedTime, isNull);
+        expect(controller.hasTime, isFalse);
+        expect(controller.combinedDateTime, DateTime(2026, 7, 26, 0, 0));
+
+        controller.setSensation(Sensation.dry);
+        controller.setHasMucus(false);
+        await controller.saveObservation();
+
+        final cycles = await db.streamCycles().first;
+        final saved =
+            cycles.first.dailyEntries['2026-07-26']!.observations.last;
+        expect(saved.hasTime, isFalse);
+
+        controller.setSelectedTime(const TimeOfDay(hour: 15, minute: 45));
+        expect(controller.hasTime, isTrue);
+        expect(controller.combinedDateTime, DateTime(2026, 7, 26, 15, 45));
+        controller.clearSelectedTime();
+        expect(controller.hasTime, isFalse);
+
+        controller.dispose();
+      },
+    );
+
+    test(
+      'non-dry/lubricative sensation without mucus includes Frequency step and persists frequency',
+      () async {
+        await db.createChart();
+        final controller = WizardController(
+          category: ObservationCategory.mucus,
+          defaultDate: defaultDate,
+          dbService: db,
+        );
+
+        controller.setSensation(Sensation.wet);
+        controller.setLubrication(true);
+        controller.setHasMucus(false);
+        expect(controller.activeSteps.contains(WizardStep.frequency), isTrue);
+
+        controller.setFrequency(Frequency.twice);
+        await controller.saveObservation();
+
+        final cycles = await db.streamCycles().first;
+        final entry = cycles.first.dailyEntries['2026-07-27']!;
+        expect(entry.observations.last.frequency, Frequency.twice);
+        expect(entry.resolvedVdrsCode, '10WL x2');
+
+        controller.dispose();
+      },
+    );
+
+    test(
+      'intercourse-only and pain-only saves remain VDRS-neutral with null stamp',
+      () async {
+        await db.createChart();
+        final iController = WizardController(
+          category: ObservationCategory.intercourse,
+          defaultDate: DateTime(2026, 7, 25, 21, 0),
+          dbService: db,
+        );
+        await iController.saveObservation();
+        iController.dispose();
+
+        final pController = WizardController(
+          category: ObservationCategory.pain,
+          defaultDate: DateTime(2026, 7, 26, 14, 0),
+          dbService: db,
+        );
+        pController.togglePainType('Cramps', true);
+        pController.setPainLevel(5.0);
+        await pController.saveObservation();
+        pController.dispose();
+
+        final cycles = await db.streamCycles().first;
+        final iEntry = cycles.first.dailyEntries['2026-07-25']!;
+        expect(iEntry.observations.last.isVdrsExplicit, isFalse);
+        expect(iEntry.resolvedVdrsCode, 'I');
+        expect(iEntry.stampType, isNull);
+
+        final pEntry = cycles.first.dailyEntries['2026-07-26']!;
+        expect(pEntry.observations.last.isVdrsExplicit, isFalse);
+        expect(pEntry.resolvedVdrsCode, '');
+        expect(pEntry.stampType, isNull);
+      },
+    );
   });
 }
 
@@ -831,6 +927,7 @@ class _DelayedDatabaseService extends InMemoryDatabaseService {
   Future<void> saveObservation({
     String? cycleId,
     required DateTime date,
+    bool hasTime = true,
     required Sensation sensation,
     required Stretch stretch,
     required List<MucusColor> colors,
@@ -848,6 +945,7 @@ class _DelayedDatabaseService extends InMemoryDatabaseService {
     await super.saveObservation(
       cycleId: cycleId,
       date: date,
+      hasTime: hasTime,
       sensation: sensation,
       stretch: stretch,
       colors: colors,
@@ -869,6 +967,7 @@ class _ThrowingDatabaseService extends InMemoryDatabaseService {
   Future<void> saveObservation({
     String? cycleId,
     required DateTime date,
+    bool hasTime = true,
     required Sensation sensation,
     required Stretch stretch,
     required List<MucusColor> colors,

@@ -16,6 +16,7 @@ abstract class HookedSaveDatabaseService extends InMemoryDatabaseService {
   Future<void> saveObservation({
     String? cycleId,
     required DateTime date,
+    bool hasTime = true,
     required Sensation sensation,
     required Stretch stretch,
     required List<MucusColor> colors,
@@ -33,6 +34,7 @@ abstract class HookedSaveDatabaseService extends InMemoryDatabaseService {
     await super.saveObservation(
       cycleId: cycleId,
       date: date,
+      hasTime: hasTime,
       sensation: sensation,
       stretch: stretch,
       colors: colors,
@@ -271,27 +273,27 @@ void main() {
             .isSelected;
 
         // Step 1: Bleeding Flow
-        expect(find.textContaining('Step 1 of 7: Bleeding'), findsOneWidget);
+        expect(find.textContaining('Step 1 of 8: Bleeding'), findsOneWidget);
         expect(isSelected('Light (L)'), isTrue);
         expect(isSelected('No Bleeding'), isFalse);
 
         // Step 2: Blood Color
         editController.nextStep();
         await tester.pumpAndSettle();
-        expect(find.textContaining('Step 2 of 7: Blood Color'), findsOneWidget);
+        expect(find.textContaining('Step 2 of 8: Blood Color'), findsOneWidget);
         expect(isSelected('Red (R)'), isTrue);
 
         // Step 3: Sensation
         editController.nextStep();
         await tester.pumpAndSettle();
-        expect(find.textContaining('Step 3 of 7: Sensation'), findsOneWidget);
+        expect(find.textContaining('Step 3 of 8: Sensation'), findsOneWidget);
         expect(isSelected('Wet'), isTrue);
         expect(isSelected('Dry'), isFalse);
 
         // Step 4: Lubrication
         editController.nextStep();
         await tester.pumpAndSettle();
-        expect(find.textContaining('Step 4 of 7: Lubrication'), findsOneWidget);
+        expect(find.textContaining('Step 4 of 8: Lubrication'), findsOneWidget);
         expect(isSelected('Yes Lubrication'), isTrue);
         expect(isSelected('Not Lubricative'), isFalse);
       },
@@ -710,13 +712,13 @@ void main() {
         await tester.tap(find.text('Wet'));
         await tester.pumpAndSettle();
 
-        // Step 4: Lubrication
-        expect(find.textContaining('Step 4 of 7: Lubrication'), findsOneWidget);
+        // Step 4: Lubrication (Wet sensation also activates Frequency step)
+        expect(find.textContaining('Step 4 of 8: Lubrication'), findsOneWidget);
         await tester.tap(find.text('Yes Lubrication'));
         await tester.pumpAndSettle();
 
         // Step 5: Mucus Presence
-        expect(find.textContaining('Step 5 of 7: Mucus'), findsOneWidget);
+        expect(find.textContaining('Step 5 of 8: Mucus'), findsOneWidget);
         await tester.tap(find.text('Yes Mucus'));
         await tester.pumpAndSettle();
 
@@ -973,6 +975,38 @@ void main() {
           (c) => c.dailyEntries.containsKey(defaultDate.dateKey),
         );
         expect(hasEntry, isFalse);
+      },
+    );
+
+    testWidgets(
+      'initialHasTime=false displays Add time instead of 12:00 AM and persists hasTime=false',
+      (tester) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: AddObservationDialog(
+                defaultDate: DateTime(2026, 7, 25),
+                initialHasTime: false,
+                category: ObservationCategory.intercourse,
+                dbService: testDb,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Add time'), findsOneWidget);
+        expect(find.textContaining('12:00 AM'), findsNothing);
+        expect(find.text('Date: Jul 25, 2026'), findsOneWidget);
+
+        await tester.tap(find.text('Save Observation'));
+        await tester.pumpAndSettle();
+
+        final cycles = await testDb.streamCycles().first;
+        final saved =
+            cycles.first.dailyEntries['2026-07-25']!.observations.last;
+        expect(saved.hasTime, isFalse);
+        expect(saved.vdrsCode, 'I');
       },
     );
   });

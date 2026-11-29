@@ -376,5 +376,56 @@ void main() {
         },
       );
     });
+
+    group('Unspecified Time & Mucus Consistency Summary', () {
+      testWidgets('omits time from Date line when hasTime is false', (
+        WidgetTester tester,
+      ) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                height: 800,
+                child: ObservationSummaryStepCard(
+                  combinedDateTime: DateTime(2025, 5, 10, 0, 0),
+                  hasTime: false,
+                  commentController: commentController,
+                ),
+              ),
+            ),
+          ),
+        );
+
+        expect(find.text('Date: May 10, 2025'), findsOneWidget);
+        expect(find.textContaining('12:00 AM'), findsNothing);
+      });
+
+      testWidgets('displays Gummy and Pasty in Mucus summary when selected', (
+        WidgetTester tester,
+      ) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                height: 800,
+                child: ObservationSummaryStepCard(
+                  combinedDateTime: DateTime(2025, 5, 10, 14, 30),
+                  hasMucus: true,
+                  stretch: Stretch.sticky,
+                  selectedColors: const [MucusColor.yellow],
+                  isPasty: true,
+                  commentController: commentController,
+                ),
+              ),
+            ),
+          ),
+        );
+
+        expect(
+          find.text('Mucus: Sticky (up to 1/4 inch), Yellow, Pasty'),
+          findsOneWidget,
+        );
+      });
+    });
   });
 }

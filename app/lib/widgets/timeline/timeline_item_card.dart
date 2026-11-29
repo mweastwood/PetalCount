@@ -31,7 +31,8 @@ class TimelineItemCard extends StatelessWidget {
   String _getBleedingSummary(DailyEntry entry) {
     for (final obs in entry.observations) {
       if (obs.hasBleeding) {
-        return '${obs.bleeding.label}${obs.bleedingColor.isNotEmpty ? " (${obs.bleedingColor})" : ""}';
+        final colorLabel = obs.bleedingColorLabel;
+        return '${obs.bleeding.label}${colorLabel.isNotEmpty ? " ($colorLabel)" : ""}';
       }
     }
     if (entry.hasBleeding) {

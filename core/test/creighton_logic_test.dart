@@ -151,7 +151,7 @@ void main() {
     });
 
     test(
-      'Single observation: spotting with dry sensation resolves to "VL 0"',
+      'Single observation: bleeding-only spotting resolves to "VL" without fabricating dry 0',
       () {
         final spottingObs = Observation(
           id: '1',
@@ -170,12 +170,12 @@ void main() {
           observations: [spottingObs],
         );
 
-        expect(daily.resolvedVdrsCode, 'VL 0 x1');
+        expect(daily.resolvedVdrsCode, 'VL');
       },
     );
 
     test(
-      'Single observation: spotting brown with dry sensation resolves to "VL-B 0"',
+      'Single observation: bleeding-only spotting brown resolves to "VL-B" without fabricating dry 0',
       () {
         final spottingBrownObs = Observation(
           id: '1',
@@ -194,12 +194,12 @@ void main() {
           observations: [spottingBrownObs],
         );
 
-        expect(daily.resolvedVdrsCode, 'VL-B 0 x1');
+        expect(daily.resolvedVdrsCode, 'VL-B');
       },
     );
 
     test(
-      'Multi-observation combination: spotting + dry observation resolves to "VL 0"',
+      'Multi-observation combination: spotting + explicit dry observation resolves to "VL 0"',
       () {
         final spottingObs = Observation(
           id: '1',
@@ -229,7 +229,7 @@ void main() {
           observations: [spottingObs, dryObs],
         );
 
-        expect(daily.resolvedVdrsCode, 'VL 0 x2');
+        expect(daily.resolvedVdrsCode, 'VL 0');
       },
     );
 
@@ -2236,6 +2236,309 @@ void main() {
         expect(reallocated.first.isActive, isFalse);
         expect(reallocated.last.endDate, isNull);
         expect(reallocated.last.isActive, isTrue);
+      },
+    );
+  });
+
+  group('Observation Recording Consistency Rules', () {
+    test(
+      'Intercourse-only and pain-only days stay VDRS-neutral (null stamp) and do not trigger post-Peak shift',
+      () {
+        final d10 = DateTime(2026, 9, 10);
+        final d11 = DateTime(2026, 9, 11);
+        final d12 = DateTime(2026, 9, 12);
+
+        final peakObs = Observation(
+          id: 'p1',
+          timestamp: d10,
+          sensation: Sensation.wet,
+          stretch: Stretch.stretchy,
+          colors: const [MucusColor.clear],
+          consistencies: const [Consistency.lubricative],
+          bleeding: Bleeding.none,
+          userId: 'u1',
+        );
+        final intercourseOnly = Observation(
+          id: 'i1',
+          timestamp: d11,
+          sensation: Sensation.dry,
+          stretch: Stretch.none,
+          colors: const [],
+          consistencies: const [],
+          bleeding: Bleeding.none,
+          intercourse: true,
+          userId: 'u1',
+        );
+        final painOnly = Observation(
+          id: 'pain1',
+          timestamp: d12,
+          sensation: Sensation.dry,
+          stretch: Stretch.none,
+          colors: const [],
+          consistencies: const [],
+          bleeding: Bleeding.none,
+          painLevel: 5.0,
+          painTypes: const ['Cramps'],
+          userId: 'u1',
+        );
+
+        final e10 = CreightonLogic.resolveDailyEntry(
+          date: d10,
+          observations: [peakObs],
+        );
+        final e11 = CreightonLogic.resolveDailyEntry(
+          date: d11,
+          observations: [intercourseOnly],
+        );
+        final e12 = CreightonLogic.resolveDailyEntry(
+          date: d12,
+          observations: [painOnly],
+        );
+
+        expect(e11.resolvedVdrsCode, 'I');
+        expect(e11.stampType, isNull);
+        expect(e12.resolvedVdrsCode, '');
+        expect(e12.stampType, isNull);
+
+        final recalculated = CreightonLogic.recalculateCycle(
+          entries: [e10, e11, e12],
+          bipCodes: const [],
+        );
+
+        expect(recalculated[d10.dateKey]?.peakDayLabel, isNull);
+        expect(recalculated[d11.dateKey]?.stampType, isNull);
+        expect(recalculated[d11.dateKey]?.peakDayLabel, isNull);
+        expect(recalculated[d12.dateKey]?.stampType, isNull);
+        expect(recalculated[d12.dateKey]?.peakDayLabel, isNull);
+      },
+    );
+
+    test(
+      'Frequency sums matching observations (>=4 caps to AD, any AD wins) and omits auto frequency on plain Dry',
+      () {
+        final date = DateTime(2026, 9, 15);
+        Observation mucus(String id, Frequency freq) => Observation(
+          id: id,
+          timestamp: date,
+          sensation: Sensation.wet,
+          stretch: Stretch.stretchy,
+          colors: const [MucusColor.clear],
+          consistencies: const [Consistency.lubricative],
+          bleeding: Bleeding.none,
+          frequency: freq,
+          userId: 'u1',
+        );
+
+        // x1 + x1 = x2
+        expect(
+          CreightonLogic.resolveDailyEntry(
+            date: date,
+            observations: [
+              mucus('1', Frequency.once),
+              mucus('2', Frequency.once),
+            ],
+          ).resolvedVdrsCode,
+          '10WLK x2',
+        );
+
+        // x1 + x2 = x3
+        expect(
+          CreightonLogic.resolveDailyEntry(
+            date: date,
+            observations: [
+              mucus('1', Frequency.once),
+              mucus('2', Frequency.twice),
+            ],
+          ).resolvedVdrsCode,
+          '10WLK x3',
+        );
+
+        // x2 + x2 = AD (>= 4)
+        expect(
+          CreightonLogic.resolveDailyEntry(
+            date: date,
+            observations: [
+              mucus('1', Frequency.twice),
+              mucus('2', Frequency.twice),
+            ],
+          ).resolvedVdrsCode,
+          '10WLK AD',
+        );
+
+        // x1 + AD = AD
+        expect(
+          CreightonLogic.resolveDailyEntry(
+            date: date,
+            observations: [
+              mucus('1', Frequency.once),
+              mucus('2', Frequency.allDay),
+            ],
+          ).resolvedVdrsCode,
+          '10WLK AD',
+        );
+
+        // Non-dry sensation (2W) sums frequency
+        final wet1 = Observation(
+          id: 'w1',
+          timestamp: date,
+          sensation: Sensation.wet,
+          stretch: Stretch.none,
+          colors: const [],
+          consistencies: const [],
+          bleeding: Bleeding.none,
+          frequency: Frequency.twice,
+          userId: 'u1',
+        );
+        final wet2 = Observation(
+          id: 'w2',
+          timestamp: date,
+          sensation: Sensation.wet,
+          stretch: Stretch.none,
+          colors: const [],
+          consistencies: const [],
+          bleeding: Bleeding.none,
+          frequency: Frequency.once,
+          userId: 'u1',
+        );
+        expect(
+          CreightonLogic.resolveDailyEntry(
+            date: date,
+            observations: [wet1, wet2],
+          ).resolvedVdrsCode,
+          '2W x3',
+        );
+
+        // Plain Dry (0) + Intercourse-only omits frequency suffix and does not double-count dry
+        final dryObs = Observation(
+          id: 'd1',
+          timestamp: date,
+          sensation: Sensation.dry,
+          stretch: Stretch.none,
+          colors: const [],
+          consistencies: const [],
+          bleeding: Bleeding.none,
+          userId: 'u1',
+        );
+        final intercourseObs = Observation(
+          id: 'i1',
+          timestamp: date,
+          sensation: Sensation.dry,
+          stretch: Stretch.none,
+          colors: const [],
+          consistencies: const [],
+          bleeding: Bleeding.none,
+          intercourse: true,
+          userId: 'u1',
+        );
+        expect(
+          CreightonLogic.resolveDailyEntry(
+            date: date,
+            observations: [dryObs, intercourseObs],
+          ).resolvedVdrsCode,
+          '0 I',
+        );
+      },
+    );
+
+    test(
+      'evaluateAutoCycleStart rolls back over Light Red but stops before Brown/Black bleeding',
+      () {
+        final cycleStart = DateTime(2026, 8, 1);
+        final day25Brown = DateTime(2026, 8, 25);
+        final day26LightRed = DateTime(2026, 8, 26);
+        final day27ModerateRed = DateTime(2026, 8, 27);
+
+        final brownEntry = CreightonLogic.resolveDailyEntry(
+          date: day25Brown,
+          observations: [
+            Observation(
+              id: 'b1',
+              timestamp: day25Brown,
+              sensation: Sensation.dry,
+              stretch: Stretch.none,
+              colors: const [],
+              consistencies: const [],
+              bleeding: Bleeding.light,
+              bleedingColor: 'B',
+              userId: 'u1',
+            ),
+          ],
+        );
+        final lightRedEntry = CreightonLogic.resolveDailyEntry(
+          date: day26LightRed,
+          observations: [
+            Observation(
+              id: 'r1',
+              timestamp: day26LightRed,
+              sensation: Sensation.dry,
+              stretch: Stretch.none,
+              colors: const [],
+              consistencies: const [],
+              bleeding: Bleeding.light,
+              bleedingColor: 'R',
+              userId: 'u1',
+            ),
+          ],
+        );
+
+        final cycle = Cycle(
+          id: 'c1',
+          startDate: cycleStart,
+          dailyEntries: {
+            day25Brown.dateKey: brownEntry,
+            day26LightRed.dateKey: lightRedEntry,
+          },
+        );
+
+        final autoStart = CreightonLogic.evaluateAutoCycleStart(
+          cycle,
+          day27ModerateRed,
+        );
+        expect(autoStart, day26LightRed);
+      },
+    );
+
+    test(
+      'resolveDailyEntry prefers Red over Brown when equal bleeding flow is logged in either order',
+      () {
+        final date = DateTime(2026, 9, 20);
+        final lightBrown = Observation(
+          id: '1',
+          timestamp: date,
+          sensation: Sensation.dry,
+          stretch: Stretch.none,
+          colors: const [],
+          consistencies: const [],
+          bleeding: Bleeding.light,
+          bleedingColor: 'B',
+          userId: 'u1',
+        );
+        final lightRed = Observation(
+          id: '2',
+          timestamp: date,
+          sensation: Sensation.dry,
+          stretch: Stretch.none,
+          colors: const [],
+          consistencies: const [],
+          bleeding: Bleeding.light,
+          bleedingColor: 'R',
+          userId: 'u1',
+        );
+
+        expect(
+          CreightonLogic.resolveDailyEntry(
+            date: date,
+            observations: [lightBrown, lightRed],
+          ).resolvedVdrsCode,
+          'L',
+        );
+        expect(
+          CreightonLogic.resolveDailyEntry(
+            date: date,
+            observations: [lightRed, lightBrown],
+          ).resolvedVdrsCode,
+          'L',
+        );
       },
     );
   });

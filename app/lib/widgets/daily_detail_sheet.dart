@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../logic/logic.dart';
 import 'add_observation_dialog.dart';
 import 'creighton_stamp_widget.dart';
+import 'wizard/wizard.dart';
 
 class DailyDetailSheet extends StatelessWidget {
   final DailyEntry entry;
@@ -10,6 +11,7 @@ class DailyDetailSheet extends StatelessWidget {
   final Stream<String?>? userRoleStream;
   final String? currentUserRole;
   final String? currentUserId;
+  final DateTime? todayOverride;
 
   const DailyDetailSheet({
     super.key,
@@ -18,6 +20,7 @@ class DailyDetailSheet extends StatelessWidget {
     this.userRoleStream,
     this.currentUserRole,
     this.currentUserId,
+    this.todayOverride,
   });
 
   static String resolveAuthor(
@@ -59,6 +62,68 @@ class DailyDetailSheet extends StatelessWidget {
     } else {
       return currentRole.partnerRole.displayName;
     }
+  }
+
+  static String _observationTitle(Observation observation) {
+    final code = observation.vdrsCode;
+    if (code.isNotEmpty) {
+      return 'Code: $code';
+    }
+    if (observation.painLevel > 0 || observation.painTypes.isNotEmpty) {
+      return 'Pain Observation';
+    }
+    return 'Note';
+  }
+
+  static List<String> _observationDetails(Observation observation) {
+    final details = <String>[];
+    if (observation.hasBleeding) {
+      final colorLabel = observation.bleedingColorLabel;
+      details.add(
+        'Bleeding: ${observation.bleeding.label}${colorLabel.isNotEmpty ? ' ($colorLabel)' : ''}',
+      );
+    }
+    if (observation.hasSensationOrMucus) {
+      details.add('Sensation: ${observation.sensation.label}');
+      if (observation.stretch != Stretch.none) {
+        details.add('Stretch: ${observation.stretch.label}');
+      }
+      if (observation.colors.isNotEmpty) {
+        details.add(
+          'Color: ${observation.colors.map((c) => c.label).join('/')}',
+        );
+      }
+      if (observation.consistencies.isNotEmpty) {
+        details.add(
+          'Consistency: ${observation.consistencies.map((c) => c.label).join(', ')}',
+        );
+      }
+    }
+    if (observation.frequency != Frequency.none) {
+      details.add('Freq: ${observation.frequency.label}');
+    }
+    if (observation.intercourse) {
+      details.add('Intercourse (I)');
+    }
+    if (observation.painLevel > 0 || observation.painTypes.isNotEmpty) {
+      final typesSuffix = observation.painTypes.isNotEmpty
+          ? ' (${observation.painTypes.join(', ')})'
+          : '';
+      details.add('Pain: ${observation.painLevel.toInt()}/10$typesSuffix');
+    }
+    return details;
+  }
+
+  static String _loggedMetadataText(Observation observation, String author) {
+    if (observation.hasTime) {
+      final formattedTime = AppDateFormats.timeOfDayPadded.format(
+        observation.timestamp,
+      );
+      return author.isNotEmpty
+          ? 'Logged at $formattedTime by $author'
+          : 'Logged at $formattedTime';
+    }
+    return author.isNotEmpty ? 'Logged by $author' : '';
   }
 
   @override
@@ -121,6 +186,9 @@ class DailyDetailSheet extends StatelessWidget {
   ) {
     final theme = Theme.of(context);
     final observations = activeEntry.observations;
+    final headerCodeLabel = activeEntry.resolvedVdrsCode.isNotEmpty
+        ? 'Resolved Code: ${activeEntry.resolvedVdrsCode}'
+        : 'No Fertility Observation';
 
     return SingleChildScrollView(
       child: Padding(
@@ -158,10 +226,12 @@ class DailyDetailSheet extends StatelessWidget {
                   date: activeEntry.date,
                 ),
                 const SizedBox(width: 12),
-                Text(
-                  'Resolved Code: ${activeEntry.resolvedVdrsCode}',
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.bold,
+                Flexible(
+                  child: Text(
+                    headerCodeLabel,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
                 ),
                 if (activeEntry.hasIntercourse) ...[
@@ -246,19 +316,14 @@ class DailyDetailSheet extends StatelessWidget {
                 itemCount: observations.length,
                 itemBuilder: (context, index) {
                   final observation = observations[index];
-                  final details = <String>[
-                    'Sensation: ${observation.sensation.label}',
-                    'Stretch: ${observation.stretch.label}',
-                    if (observation.frequency != Frequency.none)
-                      'Freq: ${observation.frequency.label}',
-                    if (observation.intercourse) 'Intercourse (I)',
-                  ];
+                  final details = _observationDetails(observation);
                   final author = resolveAuthor(
                     observation,
                     currentUserRole: currentRole,
                     currentUserId: effectiveCurrentUserId,
                   );
                   final displayComment = observation.displayComment;
+                  final metadataText = _loggedMetadataText(observation, author);
                   return Card(
                     elevation: 0,
                     color: theme.colorScheme.surfaceContainerHighest.withValues(
@@ -266,21 +331,20 @@ class DailyDetailSheet extends StatelessWidget {
                     ),
                     margin: const EdgeInsets.symmetric(vertical: 6.0),
                     child: ListTile(
-                      title: Text('Code: ${observation.vdrsCode}'),
+                      title: Text(_observationTitle(observation)),
                       subtitle: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(details.join(' | ')),
+                          if (details.isNotEmpty) Text(details.join(' | ')),
                           if (displayComment.isNotEmpty)
                             Text('Notes: $displayComment'),
-                          Text(
-                            author.isNotEmpty
-                                ? 'Logged at ${AppDateFormats.timeOfDayPadded.format(observation.timestamp)} by $author'
-                                : 'Logged at ${AppDateFormats.timeOfDayPadded.format(observation.timestamp)}',
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              fontSize: 9,
+                          if (metadataText.isNotEmpty)
+                            Text(
+                              metadataText,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                fontSize: 9,
+                              ),
                             ),
-                          ),
                         ],
                       ),
                       trailing: IconButton(
@@ -306,13 +370,37 @@ class DailyDetailSheet extends StatelessWidget {
               ),
             const SizedBox(height: 16),
             FilledButton.icon(
-              onPressed: () {
-                Navigator.of(context).pop();
-                showDialog(
-                  context: context,
+              onPressed: () async {
+                final navigator = Navigator.of(context);
+                final selectedCategory =
+                    await ObservationCategoryPickerSheet.show(
+                      context,
+                      targetDate: activeEntry.date,
+                    );
+                if (selectedCategory == null || !navigator.mounted) return;
+                navigator.pop();
+                final now = todayOverride ?? DateTime.now();
+                final isToday = activeEntry.date.dateKey == now.dateKey;
+                final targetDateTime = isToday
+                    ? DateTime(
+                        activeEntry.date.year,
+                        activeEntry.date.month,
+                        activeEntry.date.day,
+                        now.hour,
+                        now.minute,
+                      )
+                    : DateTime(
+                        activeEntry.date.year,
+                        activeEntry.date.month,
+                        activeEntry.date.day,
+                      );
+                await showDialog<void>(
+                  context: navigator.context,
                   builder: (context) => AddObservationDialog(
                     cycle: activeCycle,
-                    defaultDate: activeEntry.date,
+                    defaultDate: targetDateTime,
+                    initialHasTime: isToday,
+                    category: selectedCategory,
                   ),
                 );
               },

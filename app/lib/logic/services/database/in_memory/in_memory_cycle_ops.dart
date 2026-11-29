@@ -132,6 +132,7 @@ mixin _InMemoryCycleOps on _InMemoryDatabaseServiceBase {
   Future<void> saveObservation({
     String? cycleId,
     required DateTime date,
+    bool hasTime = true,
     required Sensation sensation,
     required Stretch stretch,
     required List<MucusColor> colors,
@@ -154,8 +155,9 @@ mixin _InMemoryCycleOps on _InMemoryDatabaseServiceBase {
     final cycles = chartCyclesData.values.map((d) => Cycle.fromMap(d)).toList();
     cycles.sort((a, b) => a.startDate.compareTo(b.startDate));
 
-    final isHeavyOrModerate =
-        bleeding == Bleeding.heavy || bleeding == Bleeding.moderate;
+    final isHeavyOrModerateRed =
+        (bleeding == Bleeding.heavy || bleeding == Bleeding.moderate) &&
+        (bleedingColor.isEmpty || bleedingColor == Bleeding.red.code);
 
     if (cycles.isEmpty) {
       final dateStr = date.dateKey;
@@ -182,7 +184,7 @@ mixin _InMemoryCycleOps on _InMemoryDatabaseServiceBase {
               ? List<String>.from(earliestBips)
               : const <String>['6C'],
         );
-      } else if (isHeavyOrModerate) {
+      } else if (isHeavyOrModerateRed) {
         final latest = eligible.last;
         final autoStart = CreightonLogic.evaluateAutoCycleStart(latest, date);
         if (autoStart != null) {
@@ -214,6 +216,7 @@ mixin _InMemoryCycleOps on _InMemoryDatabaseServiceBase {
     final createdObservation = Observation(
       id: CycleCoordinator.generateObservationIdentifier(),
       timestamp: date,
+      hasTime: hasTime,
       sensation: sensation,
       stretch: stretch,
       colors: colors,

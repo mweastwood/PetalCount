@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../logic/logic.dart';
 import '../widgets/add_observation_dialog.dart';
 import '../widgets/daily_detail_sheet.dart';
+import '../widgets/wizard/wizard.dart';
 import 'chart_screen.dart';
 import 'chart_selection_screen.dart';
 import 'dashboard/dashboard.dart';
@@ -184,32 +185,67 @@ class _DashboardScreenState extends State<DashboardScreen>
   void _showAddObservationDialogCategory(
     BuildContext context,
     Cycle? cycle,
-    ObservationCategory category,
-  ) {
+    ObservationCategory category, {
+    DateTime? targetDate,
+    bool? initialHasTime,
+  }) {
     _closeSpeedDial();
+    final now = widget.todayOverride ?? DateTime.now();
+    final resolvedDate = targetDate ?? now;
+    final resolvedHasTime = initialHasTime ?? true;
     showDialog(
       context: context,
       builder: (context) => AddObservationDialog(
         cycle: cycle,
-        defaultDate: widget.todayOverride ?? DateTime.now(),
+        defaultDate: resolvedDate,
+        initialHasTime: resolvedHasTime,
         category: category,
       ),
     );
   }
 
-  void _showAddObservationDialog(BuildContext context, Cycle? cycle) {
-    _showAddObservationDialogCategory(context, cycle, ObservationCategory.full);
+  Future<void> _showAddObservationDialog(
+    BuildContext context,
+    Cycle? cycle,
+  ) async {
+    _closeSpeedDial();
+    final now = widget.todayOverride ?? DateTime.now();
+    final selectedCategory = await ObservationCategoryPickerSheet.show(
+      context,
+      targetDate: now,
+    );
+    if (selectedCategory == null || !context.mounted) return;
+    _showAddObservationDialogCategory(
+      context,
+      cycle,
+      selectedCategory,
+      targetDate: now,
+      initialHasTime: true,
+    );
   }
 
-  void _showAddObservationDialogForDate(
+  Future<void> _showAddObservationDialogForDate(
     BuildContext context,
     Cycle? cycle,
     DateTime date,
-  ) {
-    showDialog(
-      context: context,
-      builder: (context) =>
-          AddObservationDialog(cycle: cycle, defaultDate: date),
+  ) async {
+    _closeSpeedDial();
+    final selectedCategory = await ObservationCategoryPickerSheet.show(
+      context,
+      targetDate: date,
+    );
+    if (selectedCategory == null || !context.mounted) return;
+    final now = widget.todayOverride ?? DateTime.now();
+    final isToday = date.dateKey == now.dateKey;
+    final targetDateTime = isToday
+        ? DateTime(date.year, date.month, date.day, now.hour, now.minute)
+        : DateTime(date.year, date.month, date.day);
+    _showAddObservationDialogCategory(
+      context,
+      cycle,
+      selectedCategory,
+      targetDate: targetDateTime,
+      initialHasTime: isToday,
     );
   }
 
@@ -224,7 +260,11 @@ class _DashboardScreenState extends State<DashboardScreen>
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (context) => DailyDetailSheet(entry: entry, cycle: cycle),
+      builder: (context) => DailyDetailSheet(
+        entry: entry,
+        cycle: cycle,
+        todayOverride: widget.todayOverride,
+      ),
     );
   }
 

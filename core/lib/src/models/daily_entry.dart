@@ -39,13 +39,19 @@ DateTime _parseNormalizedDateFromJson(Object? rawDate) =>
 
 String _serializeDateToDateKey(DateTime date) => date.dateKey;
 
-StampType _parseStampTypeFromJson(Object? rawStampType) =>
-    StampType.values.firstWhere(
-      (element) => element.name == rawStampType,
-      orElse: () => StampType.green,
-    );
+StampType? _parseStampTypeFromJson(Object? rawStampType) {
+  if (rawStampType == null) return null;
+  final normalized = rawStampType.toString().trim().toLowerCase();
+  if (normalized.isEmpty) return null;
+  for (final element in StampType.values) {
+    if (element.name.toLowerCase() == normalized) {
+      return element;
+    }
+  }
+  return null;
+}
 
-String _serializeStampTypeToJson(StampType stampType) => stampType.name;
+String? _serializeStampTypeToJson(StampType? stampType) => stampType?.name;
 
 List<Observation> _parseObservationsFromJson(Object? rawObservations) {
   if (rawObservations is! List) return const [];
@@ -85,12 +91,12 @@ abstract class DailyEntry with _$DailyEntry {
     @Default('')
     @JsonKey(fromJson: _parseStringFromJson)
     String resolvedVdrsCode,
-    @Default(StampType.green)
     @JsonKey(
       fromJson: _parseStampTypeFromJson,
       toJson: _serializeStampTypeToJson,
+      includeIfNull: false,
     )
-    StampType stampType,
+    StampType? stampType,
     @Default(<Observation>[])
     @JsonKey(
       fromJson: _parseObservationsFromJson,
@@ -108,7 +114,7 @@ abstract class DailyEntry with _$DailyEntry {
   factory DailyEntry({
     required DateTime date,
     required String resolvedVdrsCode,
-    required StampType stampType,
+    StampType? stampType,
     required List<Observation> observations,
     required double painLevel,
     required List<String> painTypes,
@@ -136,6 +142,9 @@ abstract class DailyEntry with _$DailyEntry {
       observations.any((observation) => observation.isMenstrualFlow);
 
   bool get hasMucus => observations.any((observation) => observation.hasMucus);
+
+  bool get hasFertilityData =>
+      observations.any((observation) => observation.hasFertilityData);
 
   bool get isPeakType =>
       observations.any((observation) => observation.isPeakType);

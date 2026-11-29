@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 class ObservationSummaryStepCard extends StatelessWidget {
   final DateTime combinedDateTime;
+  final bool hasTime;
   final bool showBleeding;
   final bool hasBleeding;
   final Bleeding? bleedingFlow;
@@ -13,6 +14,8 @@ class ObservationSummaryStepCard extends StatelessWidget {
   final bool hasMucus;
   final Stretch? stretch;
   final List<MucusColor> selectedColors;
+  final bool isGummy;
+  final bool isPasty;
   final Frequency frequency;
   final bool showPain;
   final bool hasPain;
@@ -25,6 +28,7 @@ class ObservationSummaryStepCard extends StatelessWidget {
   const ObservationSummaryStepCard({
     super.key,
     required this.combinedDateTime,
+    this.hasTime = true,
     this.showBleeding = true,
     this.hasBleeding = false,
     this.bleedingFlow,
@@ -35,6 +39,8 @@ class ObservationSummaryStepCard extends StatelessWidget {
     this.hasMucus = false,
     this.stretch,
     this.selectedColors = const [],
+    this.isGummy = false,
+    this.isPasty = false,
     this.frequency = Frequency.none,
     this.showPain = true,
     this.hasPain = false,
@@ -45,9 +51,16 @@ class ObservationSummaryStepCard extends StatelessWidget {
     required this.commentController,
   });
 
-  String _formatMucusColor() {
-    if (selectedColors.isEmpty) return MucusColor.cloudy.label;
-    return selectedColors.map((c) => c.label).join('/');
+  String _formatMucusSummary() {
+    final parts = <String>[
+      stretch?.label ?? 'Sticky',
+      selectedColors.isEmpty
+          ? MucusColor.cloudy.label
+          : selectedColors.map((c) => c.label).join('/'),
+      if (isGummy) Consistency.gummy.label,
+      if (isPasty) Consistency.pasty.label,
+    ];
+    return parts.join(', ');
   }
 
   @override
@@ -60,6 +73,10 @@ class ObservationSummaryStepCard extends StatelessWidget {
     if (bleedingColor == Bleeding.red.code) bleedingColorName = 'Red';
     if (bleedingColor == Bleeding.brown.code) bleedingColorName = 'Brown';
     if (bleedingColor == Bleeding.black.code) bleedingColorName = 'Black';
+
+    final formattedDate = hasTime
+        ? AppDateFormats.dateTimeWithTime.format(combinedDateTime)
+        : AppDateFormats.shortMonthDayYear.format(combinedDateTime);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -101,7 +118,7 @@ class ObservationSummaryStepCard extends StatelessWidget {
               ),
               const SizedBox(height: 6),
               Text(
-                'Date: ${AppDateFormats.dateTimeWithTime.format(combinedDateTime)}',
+                'Date: $formattedDate',
                 style: const TextStyle(fontSize: 12),
               ),
               if (showBleeding)
@@ -115,7 +132,7 @@ class ObservationSummaryStepCard extends StatelessWidget {
                   style: const TextStyle(fontSize: 12),
                 ),
                 Text(
-                  'Mucus: ${hasMucus ? "${stretch?.label ?? 'Sticky'}, ${_formatMucusColor()}" : "None"}',
+                  'Mucus: ${hasMucus ? _formatMucusSummary() : "None"}',
                   style: const TextStyle(fontSize: 12),
                 ),
               ],

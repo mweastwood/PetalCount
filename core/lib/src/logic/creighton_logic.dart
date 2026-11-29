@@ -98,6 +98,20 @@ class CreightonLogic {
     return 0;
   }
 
+  static int _frequencyCountValue(Frequency frequency) {
+    switch (frequency) {
+      case Frequency.none:
+      case Frequency.once:
+        return 1;
+      case Frequency.twice:
+        return 2;
+      case Frequency.thrice:
+        return 3;
+      case Frequency.allDay:
+        return 4;
+    }
+  }
+
   // Resolves a list of observations recorded on a single day to the most
   // fertile one, while combining any bleeding records so they aren't lost.
   static DailyEntry resolveDailyEntry({
@@ -107,8 +121,8 @@ class CreightonLogic {
     if (observations.isEmpty) {
       return DailyEntry(
         date: date,
-        resolvedVdrsCode: '0',
-        stampType: StampType.green,
+        resolvedVdrsCode: '',
+        stampType: null,
         observations: const [],
         painLevel: 0.0,
         painTypes: const [],
@@ -116,11 +130,63 @@ class CreightonLogic {
       );
     }
 
-    // 1. Find the most fertile observation for sensation and mucus
-    Observation mostFertileObservation = observations.first;
-    for (int index = 1; index < observations.length; index++) {
-      if (compareFertility(observations[index], mostFertileObservation) > 0) {
-        mostFertileObservation = observations[index];
+    // Combine pain indicators, intercourse flag, and comments across all observations.
+    final hasAnyIntercourse = observations.any(
+      (observation) => observation.intercourse,
+    );
+    double maxPainLevel = 0.0;
+    final allPainTypes = <String>{};
+    final commentsList = <String>[];
+
+    for (final observation in observations) {
+      if (observation.painLevel > maxPainLevel) {
+        maxPainLevel = observation.painLevel;
+      }
+      allPainTypes.addAll(observation.painTypes);
+      final displayComment = observation.displayComment;
+      if (displayComment.isNotEmpty) {
+        commentsList.add(displayComment);
+      }
+    }
+
+    final fertilityObservations = observations
+        .where((observation) => observation.hasFertilityData)
+        .toList();
+
+    // VDRS-neutral day (only pain and/or intercourse logged): do not fabricate '0'
+    // or assign a Green stamp until a bleeding, sensation, or mucus observation exists.
+    if (fertilityObservations.isEmpty) {
+      return DailyEntry(
+        date: date,
+        resolvedVdrsCode: hasAnyIntercourse ? 'I' : '',
+        stampType: null,
+        observations: observations,
+        painLevel: maxPainLevel,
+        painTypes: allPainTypes.toList(),
+        comments: commentsList.join('; '),
+      );
+    }
+
+    // 1. Find the most fertile sensation/mucus observation (ignoring bleeding-only,
+    // pain-only, and intercourse-only entries).
+    final sensationOrMucusObservations = observations
+        .where((observation) => observation.hasSensationOrMucus)
+        .toList();
+    Observation? mostFertileObservation;
+    if (sensationOrMucusObservations.isNotEmpty) {
+      mostFertileObservation = sensationOrMucusObservations.first;
+      for (
+        int index = 1;
+        index < sensationOrMucusObservations.length;
+        index++
+      ) {
+        if (compareFertility(
+              sensationOrMucusObservations[index],
+              mostFertileObservation!,
+            ) >
+            0) {
+          mostFertileObservation = sensationOrMucusObservations[index];
+        }
       }
     }
 
@@ -139,64 +205,84 @@ class CreightonLogic {
         if (worstBleeding == Bleeding.none || currentFlow > worstFlow) {
           worstBleeding = observation.bleeding;
           worstBleedingColor = observation.bleedingColor;
-        } else if (currentFlow == worstFlow &&
-            worstBleedingColor.isEmpty &&
-            observation.bleedingColor.isNotEmpty) {
-          worstBleedingColor = observation.bleedingColor;
+        } else if (currentFlow == worstFlow) {
+          final worstIsRed =
+              worstBleedingColor.isEmpty ||
+              worstBleedingColor == Bleeding.red.code;
+          if (!worstIsRed && observation.isRedBleeding) {
+            worstBleedingColor = observation.bleedingColor;
+          } else if (worstBleedingColor.isEmpty &&
+              observation.bleedingColor.isNotEmpty &&
+              observation.isRedBleeding) {
+            worstBleedingColor = observation.bleedingColor;
+          }
         }
       }
     }
 
-    // 3. Combine VDRS codes
-    String resolvedCode;
-    Frequency resolvedFrequency = mostFertileObservation.frequency;
-    if (resolvedFrequency == Frequency.none) {
-      for (final observation in observations) {
-        final matchesMostFertile = mostFertileObservation.hasMucus
-            ? (observation.hasMucus &&
-                  observation.mucusPart() == mostFertileObservation.mucusPart())
-            : (!observation.hasMucus &&
-                  observation.sensation == mostFertileObservation.sensation);
-        if (matchesMostFertile && observation.frequency != Frequency.none) {
-          resolvedFrequency = observation.frequency;
-          break;
-        }
-      }
-    }
-
-    final isPureMenstrualFlow =
+    // 3. Resolve frequency by summing matching observations for the most fertile
+    // non-dry/mucus code (capped at AD, with any AD winning). Plain Dry (0) omits
+    // frequency unless an explicit frequency (e.g. AD) was supplied.
+    Frequency resolvedFrequency = Frequency.none;
+    final bool isPureMenstrualFlow =
         worstBleeding.isMenstrualFlow &&
-        !mostFertileObservation.hasMucus &&
-        mostFertileObservation.sensation == Sensation.dry;
+        (mostFertileObservation == null ||
+            (!mostFertileObservation.hasMucus &&
+                mostFertileObservation.sensation == Sensation.dry));
 
-    if (resolvedFrequency == Frequency.none &&
-        !isPureMenstrualFlow &&
-        observations.isNotEmpty) {
-      final matchingCount = observations.where((observation) {
-        if (mostFertileObservation.hasMucus) {
-          return observation.hasMucus &&
-              observation.mucusPart() == mostFertileObservation.mucusPart();
-        } else {
-          return !observation.hasMucus &&
-              observation.sensation == mostFertileObservation.sensation;
+    if (mostFertileObservation != null && !isPureMenstrualFlow) {
+      final isPlainDry =
+          !mostFertileObservation.hasMucus &&
+          mostFertileObservation.sensation == Sensation.dry;
+
+      final matchingObservations = sensationOrMucusObservations.where((obs) {
+        if (mostFertileObservation!.hasMucus) {
+          return obs.hasMucus &&
+              obs.mucusPart() == mostFertileObservation.mucusPart();
         }
-      }).length;
+        return !obs.hasMucus &&
+            obs.sensation == mostFertileObservation.sensation;
+      }).toList();
 
-      if (matchingCount == 1) {
-        resolvedFrequency = Frequency.once;
-      } else if (matchingCount == 2) {
-        resolvedFrequency = Frequency.twice;
-      } else if (matchingCount == 3) {
-        resolvedFrequency = Frequency.thrice;
-      } else if (matchingCount >= 4) {
-        resolvedFrequency = Frequency.allDay;
+      if (isPlainDry) {
+        // Plain Dry (0) does not get auto-synthesized x1/x2/x3; only preserve an
+        // explicit frequency if explicitly provided (e.g. legacy 0 AD).
+        for (final obs in matchingObservations) {
+          if (obs.frequency == Frequency.allDay) {
+            resolvedFrequency = Frequency.allDay;
+            break;
+          }
+          if (obs.frequency != Frequency.none &&
+              resolvedFrequency == Frequency.none) {
+            resolvedFrequency = obs.frequency;
+          }
+        }
+      } else if (matchingObservations.isNotEmpty) {
+        final hasAllDay = matchingObservations.any(
+          (obs) => obs.frequency == Frequency.allDay,
+        );
+        if (hasAllDay) {
+          resolvedFrequency = Frequency.allDay;
+        } else {
+          int totalCount = 0;
+          for (final obs in matchingObservations) {
+            totalCount += _frequencyCountValue(obs.frequency);
+          }
+          if (totalCount == 1) {
+            resolvedFrequency = Frequency.once;
+          } else if (totalCount == 2) {
+            resolvedFrequency = Frequency.twice;
+          } else if (totalCount == 3) {
+            resolvedFrequency = Frequency.thrice;
+          } else if (totalCount >= 4) {
+            resolvedFrequency = Frequency.allDay;
+          }
+        }
       }
     }
 
-    final hasAnyIntercourse = observations.any(
-      (observation) => observation.intercourse,
-    );
-
+    // 4. Combine VDRS codes
+    String resolvedCode;
     if (hasAnyBleeding) {
       final bleedingBaseCode = worstBleeding.code;
       final colorSuffix =
@@ -210,18 +296,17 @@ class CreightonLogic {
           worstBleeding == Bleeding.veryLight ||
           worstBleeding == Bleeding.spotting;
 
-      if (isVeryLightOrSpotting ||
-          mostFertileObservation.hasMucus ||
-          (mostFertileObservation.isVdrsExplicit &&
-              mostFertileObservation.sensation != Sensation.dry) ||
-          (resolvedFrequency != Frequency.none &&
-              mostFertileObservation.isVdrsExplicit)) {
+      if (mostFertileObservation != null &&
+          (isVeryLightOrSpotting ||
+              mostFertileObservation.hasMucus ||
+              mostFertileObservation.sensation != Sensation.dry ||
+              resolvedFrequency != Frequency.none)) {
         resolvedCode = '$bleedingPart ${mostFertileObservation.mucusPart()}';
       } else {
         resolvedCode = bleedingPart;
       }
     } else {
-      resolvedCode = mostFertileObservation.mucusPart();
+      resolvedCode = mostFertileObservation!.mucusPart();
     }
 
     if (resolvedFrequency != Frequency.none) {
@@ -234,27 +319,12 @@ class CreightonLogic {
       resolvedCode = resolvedCode.isEmpty ? 'I' : '$resolvedCode I';
     }
 
-    // 4. Combine pain indicators and comments
-    double maxPainLevel = 0.0;
-    final allPainTypes = <String>{};
-    final commentsList = <String>[];
-
-    for (final observation in observations) {
-      if (observation.painLevel > maxPainLevel) {
-        maxPainLevel = observation.painLevel;
-      }
-      allPainTypes.addAll(observation.painTypes);
-      final displayComment = observation.displayComment;
-      if (displayComment.isNotEmpty) {
-        commentsList.add(displayComment);
-      }
-    }
-
     // Determine initial basic stamp type prior to full cycle recalculation
     StampType initialStamp;
     if (hasAnyBleeding) {
       initialStamp = StampType.red;
-    } else if (mostFertileObservation.hasMucus) {
+    } else if (mostFertileObservation != null &&
+        mostFertileObservation.hasMucus) {
       initialStamp = StampType.whiteBaby;
     } else {
       initialStamp = StampType.green;
@@ -269,6 +339,16 @@ class CreightonLogic {
       painTypes: allPainTypes.toList(),
       comments: commentsList.join('; '),
     );
+  }
+
+  /// Whether a [DailyEntry] carries fertility observations (or is a legacy
+  /// aggregated entry without individual observations but with a VDRS code).
+  static bool _entryHasFertilityData(DailyEntry entry) {
+    if (entry.observations.isNotEmpty) {
+      return entry.hasFertilityData;
+    }
+    final code = entry.resolvedVdrsCode.trim();
+    return code.isNotEmpty && code != 'I';
   }
 
   // Recalculates stamps and Peak-Day labels for an entire cycle
@@ -298,7 +378,7 @@ class CreightonLogic {
 
     for (int index = sortedEntries.length - 1; index >= 0; index--) {
       if (sortedEntries[index].isPeakType) {
-        // Check if followed by at least 1 day of non-Peak observations
+        // Check if followed by at least 1 day of non-Peak fertility observations
         bool hasNonPeakShift = true;
         int postPeakObservationCount = 0;
 
@@ -307,7 +387,11 @@ class CreightonLogic {
           nextIndex < sortedEntries.length;
           nextIndex++
         ) {
-          if (sortedEntries[nextIndex].isPeakType) {
+          final nextEntry = sortedEntries[nextIndex];
+          if (!_entryHasFertilityData(nextEntry)) {
+            continue;
+          }
+          if (nextEntry.isPeakType) {
             hasNonPeakShift = false;
             break;
           }
@@ -315,7 +399,7 @@ class CreightonLogic {
         }
 
         // Standard Creighton rules infer Peak Day on the abrupt shift
-        // to non-Peak/dry observations (>= 1 post-Peak observation).
+        // to non-Peak/dry observations (>= 1 post-Peak fertility observation).
         if (hasNonPeakShift && postPeakObservationCount >= 1) {
           peakIndex = index;
           break; // Found the last true Peak Day in the cycle
@@ -328,6 +412,15 @@ class CreightonLogic {
 
     for (int index = 0; index < sortedEntries.length; index++) {
       final entry = sortedEntries[index];
+
+      // Leave VDRS-neutral entries (pain-only / intercourse-only) un-stamped.
+      if (!_entryHasFertilityData(entry)) {
+        entryMap[entry.date.dateKey] = entry.copyWith(
+          stampType: null,
+          peakDayLabel: null,
+        );
+        continue;
+      }
 
       // Determine Peak Day Label
       String? label;

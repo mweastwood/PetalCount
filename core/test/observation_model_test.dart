@@ -565,4 +565,82 @@ void main() {
       },
     );
   });
+
+  group('Observation hasTime & Neutral Symptom Deserialization Tests', () {
+    test(
+      'hasTime defaults to true when absent and preserves false roundtrip',
+      () {
+        final legacyMap = <String, dynamic>{
+          'id': 'legacy-1',
+          'timestamp': DateTime(2026, 9, 8, 12, 0).toIso8601String(),
+          'sensation': 'dry',
+          'stretch': 'none',
+          'bleeding': 'none',
+          'userId': 'u1',
+        };
+        final legacyObs = Observation.fromMap(legacyMap);
+        expect(legacyObs.hasTime, isTrue);
+
+        final datelessObs = Observation(
+          id: 'notime-1',
+          timestamp: DateTime(2026, 9, 7),
+          hasTime: false,
+          sensation: Sensation.dry,
+          stretch: Stretch.none,
+          colors: const [],
+          consistencies: const [],
+          bleeding: Bleeding.none,
+          userId: 'u1',
+        );
+        final roundtrip = Observation.fromMap(datelessObs.toMap());
+        expect(roundtrip.hasTime, isFalse);
+      },
+    );
+
+    test(
+      'fromMap defaults isVdrsExplicit to false for intercourse-only and pain-only maps',
+      () {
+        final intercourseObs = Observation.fromMap({
+          'id': 'i-legacy',
+          'timestamp': DateTime(2026, 9, 8).toIso8601String(),
+          'sensation': 'dry',
+          'stretch': 'none',
+          'bleeding': 'none',
+          'intercourse': true,
+          'userId': 'u1',
+        });
+        expect(intercourseObs.isVdrsExplicit, isFalse);
+        expect(intercourseObs.vdrsCode, 'I');
+
+        final painObs = Observation.fromMap({
+          'id': 'p-legacy',
+          'timestamp': DateTime(2026, 9, 8).toIso8601String(),
+          'sensation': 'dry',
+          'stretch': 'none',
+          'bleeding': 'none',
+          'painLevel': 6,
+          'painTypes': ['Backache'],
+          'userId': 'u1',
+        });
+        expect(painObs.isVdrsExplicit, isFalse);
+        expect(painObs.vdrsCode, '');
+      },
+    );
+
+    test('DailyEntry nullable stampType roundtrips cleanly', () {
+      final neutralEntry = DailyEntry(
+        date: DateTime(2026, 9, 8),
+        resolvedVdrsCode: 'I',
+        stampType: null,
+        observations: const [],
+        painLevel: 0,
+        painTypes: const [],
+        comments: '',
+      );
+      final map = neutralEntry.toMap();
+      expect(map.containsKey('stampType'), isFalse);
+      final parsed = DailyEntry.fromMap(map);
+      expect(parsed.stampType, isNull);
+    });
+  });
 }

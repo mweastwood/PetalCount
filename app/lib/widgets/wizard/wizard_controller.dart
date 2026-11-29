@@ -45,7 +45,7 @@ class WizardController extends ChangeNotifier {
   int _currentStepIndex = 0;
 
   late DateTime _selectedDate;
-  late TimeOfDay _selectedTime;
+  TimeOfDay? _selectedTime;
 
   // Bleeding (nullable so no option is pre-selected)
   bool? _hasBleeding;
@@ -86,6 +86,7 @@ class WizardController extends ChangeNotifier {
     this.category = ObservationCategory.full,
     this.cycle,
     required this.defaultDate,
+    bool initialHasTime = true,
     DatabaseService? dbService,
   }) : _dbService = dbService ?? Services.db {
     _selectedDate = DateTime(
@@ -93,10 +94,9 @@ class WizardController extends ChangeNotifier {
       defaultDate.month,
       defaultDate.day,
     );
-    _selectedTime = TimeOfDay(
-      hour: defaultDate.hour,
-      minute: defaultDate.minute,
-    );
+    _selectedTime = initialHasTime
+        ? TimeOfDay(hour: defaultDate.hour, minute: defaultDate.minute)
+        : null;
 
     if (category == ObservationCategory.intercourse) {
       _hasIntercourse = true;
@@ -126,14 +126,20 @@ class WizardController extends ChangeNotifier {
     selectedDate = date;
   }
 
-  TimeOfDay get selectedTime => _selectedTime;
-  set selectedTime(TimeOfDay time) {
+  TimeOfDay? get selectedTime => _selectedTime;
+  bool get hasTime => _selectedTime != null;
+
+  set selectedTime(TimeOfDay? time) {
     _selectedTime = time;
     notifyListeners();
   }
 
-  void setSelectedTime(TimeOfDay time) {
+  void setSelectedTime(TimeOfDay? time) {
     selectedTime = time;
+  }
+
+  void clearSelectedTime() {
+    selectedTime = null;
   }
 
   DateTime get combinedDateTime {
@@ -141,8 +147,8 @@ class WizardController extends ChangeNotifier {
       _selectedDate.year,
       _selectedDate.month,
       _selectedDate.day,
-      _selectedTime.hour,
-      _selectedTime.minute,
+      _selectedTime?.hour ?? 0,
+      _selectedTime?.minute ?? 0,
     );
   }
 
@@ -350,6 +356,16 @@ class WizardController extends ChangeNotifier {
       category == ObservationCategory.full ||
       category == ObservationCategory.intercourse;
 
+  bool get _needsFrequencyStep =>
+      (_hasMucus == true) ||
+      (_hasLubrication == true) ||
+      (_sensation != null && _sensation != Sensation.dry);
+
+  Frequency get effectiveFrequency =>
+      (!isHeavyOrModerateBleeding && _needsFrequencyStep)
+      ? _frequency
+      : Frequency.none;
+
   // --- Dynamic Step Routing ---
 
   List<WizardStep> get activeSteps {
@@ -374,6 +390,8 @@ class WizardController extends ChangeNotifier {
         if (_stretch == Stretch.sticky) {
           steps.add(WizardStep.mucusConsistency);
         }
+      }
+      if (_needsFrequencyStep) {
         steps.add(WizardStep.frequency);
       }
       steps.add(WizardStep.comments);
@@ -404,6 +422,8 @@ class WizardController extends ChangeNotifier {
         if (_stretch == Stretch.sticky) {
           steps.add(WizardStep.mucusConsistency);
         }
+      }
+      if (_needsFrequencyStep) {
         steps.add(WizardStep.frequency);
       }
     }
@@ -507,10 +527,7 @@ class WizardController extends ChangeNotifier {
       }
     }
 
-    final Frequency effectiveFrequency =
-        (!isHeavyOrModerateBleeding && (_hasMucus ?? false))
-        ? _frequency
-        : Frequency.none;
+    final Frequency resolvedFrequency = effectiveFrequency;
 
     final bool hasPain = _hasPain ?? false;
     final double painLevel = hasPain ? _painLevel : 0.0;
@@ -522,23 +539,22 @@ class WizardController extends ChangeNotifier {
         _hasBleeding == true ||
         _sensation != null ||
         _hasMucus == true ||
-        effectiveFrequency != Frequency.none ||
-        _hasIntercourse == true ||
+        resolvedFrequency != Frequency.none ||
         category == ObservationCategory.mucus ||
-        category == ObservationCategory.bleeding ||
-        category == ObservationCategory.intercourse;
+        category == ObservationCategory.bleeding;
 
     try {
       await _dbService.saveObservation(
         cycleId: cycle?.id,
         date: combinedDateTime,
+        hasTime: hasTime,
         sensation: sensation,
         stretch: stretch,
         colors: colors,
         consistencies: consistencies,
         bleeding: bleeding,
         bleedingColor: bleedingColorStr,
-        frequency: effectiveFrequency,
+        frequency: resolvedFrequency,
         intercourse: _hasIntercourse ?? false,
         painLevel: painLevel,
         painTypes: painTypes,
