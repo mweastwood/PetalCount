@@ -9,6 +9,7 @@ export 'wizard/wizard_controller.dart'
 class AddObservationDialog extends StatefulWidget {
   final Cycle? cycle;
   final DateTime defaultDate;
+  final bool initialHasTime;
   final ObservationCategory category;
   final DatabaseService? dbService;
   final WizardController? controller;
@@ -17,6 +18,7 @@ class AddObservationDialog extends StatefulWidget {
     super.key,
     this.cycle,
     required this.defaultDate,
+    this.initialHasTime = true,
     this.category = ObservationCategory.full,
     this.dbService,
     this.controller,
@@ -45,6 +47,7 @@ class _AddObservationDialogState extends State<AddObservationDialog> {
         category: widget.category,
         cycle: widget.cycle,
         defaultDate: widget.defaultDate,
+        initialHasTime: widget.initialHasTime,
         dbService: widget.dbService,
       );
       _ownsController = true;
@@ -85,7 +88,7 @@ class _AddObservationDialogState extends State<AddObservationDialog> {
   Future<void> _pickTime() async {
     final picked = await showTimePicker(
       context: context,
-      initialTime: _controller.selectedTime,
+      initialTime: _controller.selectedTime ?? TimeOfDay.now(),
     );
     if (picked != null) {
       _controller.setSelectedTime(picked);
@@ -150,55 +153,100 @@ class _AddObservationDialogState extends State<AddObservationDialog> {
                   const SizedBox(height: 4),
 
                   // Date / Time Pickers
-                  InkWell(
-                    onTap: _pickDate,
-                    borderRadius: BorderRadius.circular(8),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        vertical: 4.0,
-                        horizontal: 6.0,
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            Icons.calendar_today,
-                            size: 14,
-                            color: theme.colorScheme.primary,
+                  Wrap(
+                    spacing: 12,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      InkWell(
+                        onTap: _pickDate,
+                        borderRadius: BorderRadius.circular(8),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            vertical: 4.0,
+                            horizontal: 6.0,
                           ),
-                          const SizedBox(width: 6),
-                          Text(
-                            AppDateFormats.fullDate.format(
-                              _controller.selectedDate,
-                            ),
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              fontWeight: FontWeight.w600,
-                              color: theme.colorScheme.primary,
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          InkWell(
-                            onTap: _pickTime,
-                            child: Row(
-                              children: [
-                                Icon(
-                                  Icons.access_time,
-                                  size: 14,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.calendar_today,
+                                size: 14,
+                                color: theme.colorScheme.primary,
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                AppDateFormats.fullDate.format(
+                                  _controller.selectedDate,
+                                ),
+                                style: theme.textTheme.bodyMedium?.copyWith(
+                                  fontWeight: FontWeight.w600,
                                   color: theme.colorScheme.primary,
                                 ),
-                                const SizedBox(width: 4),
-                                Text(
-                                  _controller.selectedTime.format(context),
-                                  style: theme.textTheme.bodyMedium?.copyWith(
-                                    fontWeight: FontWeight.w600,
-                                    color: theme.colorScheme.primary,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          InkWell(
+                            onTap: _pickTime,
+                            borderRadius: BorderRadius.circular(6),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                vertical: 4.0,
+                                horizontal: 6.0,
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.access_time,
+                                    size: 14,
+                                    color: _controller.hasTime
+                                        ? theme.colorScheme.primary
+                                        : theme.colorScheme.onSurfaceVariant,
                                   ),
-                                ),
-                              ],
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    _controller.selectedTime != null
+                                        ? _controller.selectedTime!.format(
+                                            context,
+                                          )
+                                        : 'Add time',
+                                    style: theme.textTheme.bodyMedium?.copyWith(
+                                      fontWeight: FontWeight.w600,
+                                      color: _controller.hasTime
+                                          ? theme.colorScheme.primary
+                                          : theme.colorScheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
+                          if (_controller.hasTime)
+                            Tooltip(
+                              message: 'Clear time',
+                              child: InkWell(
+                                key: const Key('btn_clear_time'),
+                                onTap: _controller.clearSelectedTime,
+                                borderRadius: BorderRadius.circular(12),
+                                child: Padding(
+                                  padding: const EdgeInsets.all(4.0),
+                                  child: Icon(
+                                    Icons.cancel_outlined,
+                                    size: 16,
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            ),
                         ],
                       ),
-                    ),
+                    ],
                   ),
                   const SizedBox(height: 12),
 
@@ -415,6 +463,7 @@ class _AddObservationDialogState extends State<AddObservationDialog> {
       case WizardStep.comments:
         return ObservationSummaryStepCard(
           combinedDateTime: _controller.combinedDateTime,
+          hasTime: _controller.hasTime,
           showBleeding: _controller.showBleeding,
           hasBleeding: _controller.hasBleeding ?? false,
           bleedingFlow: _controller.bleedingFlow,
@@ -425,9 +474,9 @@ class _AddObservationDialogState extends State<AddObservationDialog> {
           hasMucus: _controller.hasMucus ?? false,
           stretch: _controller.stretch,
           selectedColors: _controller.selectedColors,
-          frequency: _controller.isHeavyOrModerateBleeding
-              ? Frequency.none
-              : _controller.frequency,
+          isGummy: _controller.isGummy,
+          isPasty: _controller.isPasty,
+          frequency: _controller.effectiveFrequency,
           showPain: _controller.showPain,
           hasPain: _controller.hasPain ?? false,
           formattedPainTypes: _controller.formattedPainTypes,

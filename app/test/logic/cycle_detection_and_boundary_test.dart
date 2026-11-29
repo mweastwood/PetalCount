@@ -695,5 +695,128 @@ void main() {
         },
       );
     });
+
+    group('Red-only menstrual flow auto-start rules', () {
+      test(
+        'Heavy or Moderate Brown/Black bleeding on Day 16+ does NOT auto-start a new cycle',
+        () async {
+          final cycle1Start = DateTime(2026, 6, 1);
+          await db.saveObservation(
+            date: cycle1Start,
+            sensation: Sensation.dry,
+            stretch: Stretch.none,
+            colors: const [],
+            consistencies: const [],
+            bleeding: Bleeding.heavy,
+            bleedingColor: 'R',
+            painLevel: 0,
+            painTypes: const [],
+            comment: '',
+          );
+
+          await db.saveObservation(
+            date: DateTime(2026, 6, 25),
+            sensation: Sensation.dry,
+            stretch: Stretch.none,
+            colors: const [],
+            consistencies: const [],
+            bleeding: Bleeding.moderate,
+            bleedingColor: 'B',
+            painLevel: 0,
+            painTypes: const [],
+            comment: '',
+          );
+
+          await db.saveObservation(
+            date: DateTime(2026, 6, 26),
+            sensation: Sensation.dry,
+            stretch: Stretch.none,
+            colors: const [],
+            consistencies: const [],
+            bleeding: Bleeding.heavy,
+            bleedingColor: 'K',
+            painLevel: 0,
+            painTypes: const [],
+            comment: '',
+          );
+
+          final cycles = await db.streamCycles().first;
+          expect(cycles.length, 1);
+          expect(cycles.first.startDate, cycle1Start);
+          expect(cycles.first.dailyEntries.containsKey('2026-06-25'), isTrue);
+          expect(cycles.first.dailyEntries.containsKey('2026-06-26'), isTrue);
+        },
+      );
+
+      test(
+        'Light Brown bleeding before Heavy Red stays in previous cycle while Light Red rolls back',
+        () async {
+          final cycle1Start = DateTime(2026, 6, 1);
+          await db.saveObservation(
+            date: cycle1Start,
+            sensation: Sensation.dry,
+            stretch: Stretch.none,
+            colors: const [],
+            consistencies: const [],
+            bleeding: Bleeding.heavy,
+            bleedingColor: 'R',
+            painLevel: 0,
+            painTypes: const [],
+            comment: '',
+          );
+
+          // June 25: Light Brown (stays in Cycle 1)
+          await db.saveObservation(
+            date: DateTime(2026, 6, 25),
+            sensation: Sensation.dry,
+            stretch: Stretch.none,
+            colors: const [],
+            consistencies: const [],
+            bleeding: Bleeding.light,
+            bleedingColor: 'B',
+            painLevel: 0,
+            painTypes: const [],
+            comment: '',
+          );
+
+          // June 26: Light Red (becomes Cycle 2 Day 1 upon rollback)
+          final june26 = DateTime(2026, 6, 26);
+          await db.saveObservation(
+            date: june26,
+            sensation: Sensation.dry,
+            stretch: Stretch.none,
+            colors: const [],
+            consistencies: const [],
+            bleeding: Bleeding.light,
+            bleedingColor: 'R',
+            painLevel: 0,
+            painTypes: const [],
+            comment: '',
+          );
+
+          // June 27: Moderate Red (triggers new cycle start)
+          await db.saveObservation(
+            date: DateTime(2026, 6, 27),
+            sensation: Sensation.dry,
+            stretch: Stretch.none,
+            colors: const [],
+            consistencies: const [],
+            bleeding: Bleeding.moderate,
+            bleedingColor: 'R',
+            painLevel: 0,
+            painTypes: const [],
+            comment: '',
+          );
+
+          final cycles = await db.streamCycles().first;
+          expect(cycles.length, 2);
+          expect(cycles[0].startDate, june26);
+          expect(cycles[0].dailyEntries.containsKey('2026-06-26'), isTrue);
+          expect(cycles[0].dailyEntries.containsKey('2026-06-27'), isTrue);
+          expect(cycles[0].dailyEntries.containsKey('2026-06-25'), isFalse);
+          expect(cycles[1].dailyEntries.containsKey('2026-06-25'), isTrue);
+        },
+      );
+    });
   });
 }

@@ -2,6 +2,7 @@ export 'bleeding_step_card.dart';
 export 'frequency_step_card.dart';
 export 'intercourse_step_card.dart';
 export 'mucus_step_card.dart';
+export 'observation_category_picker_sheet.dart';
 export 'observation_summary_step_card.dart';
 export 'option_card.dart';
 export 'pain_step_card.dart';

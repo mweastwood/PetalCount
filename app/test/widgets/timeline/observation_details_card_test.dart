@@ -146,7 +146,8 @@ void main() {
         ),
       );
 
-      expect(find.byType(TimelineSummaryChip), findsOneWidget);
+      expect(find.byType(TimelineSummaryChip), findsNWidgets(2));
+      expect(find.text('Dry'), findsOneWidget);
       expect(find.byIcon(Icons.repeat), findsOneWidget);
       expect(find.text('All Day (AD)'), findsOneWidget);
     });
@@ -562,5 +563,72 @@ void main() {
         expect(find.text('Pain: 6/10 (Cramping, Backache)'), findsOneWidget);
       },
     );
+
+    testWidgets(
+      'omits timestamp in header when hasTime is false and renders Black blood color',
+      (WidgetTester tester) async {
+        final obs = Observation(
+          id: 'obs-notime-black',
+          userId: 'user-1',
+          timestamp: DateTime(2026, 8, 3),
+          hasTime: false,
+          sensation: Sensation.dry,
+          stretch: Stretch.none,
+          colors: const [],
+          consistencies: const [],
+          bleeding: Bleeding.light,
+          bleedingColor: 'K',
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: ObservationDetailsCard(
+                observation: obs,
+                index: 0,
+                totalCount: 1,
+              ),
+            ),
+          ),
+        );
+
+        expect(find.text('Observation'), findsOneWidget);
+        expect(find.textContaining('12:00 AM'), findsNothing);
+        expect(find.text('Light (Black)'), findsOneWidget);
+        expect(find.text('Dry'), findsNothing);
+      },
+    );
+
+    testWidgets('renders Dry chip for explicit Dry (0) observation only', (
+      WidgetTester tester,
+    ) async {
+      final dryObs = Observation(
+        id: 'obs-dry',
+        userId: 'user-1',
+        timestamp: DateTime(2026, 8, 3, 9, 0),
+        sensation: Sensation.dry,
+        stretch: Stretch.none,
+        colors: const [],
+        consistencies: const [],
+        bleeding: Bleeding.none,
+        isVdrsExplicit: true,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ObservationDetailsCard(
+              observation: dryObs,
+              index: 0,
+              totalCount: 1,
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('0'), findsOneWidget);
+      expect(find.text('Dry'), findsOneWidget);
+      expect(find.byType(TimelineSummaryChip), findsOneWidget);
+    });
   });
 }

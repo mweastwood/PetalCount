@@ -211,6 +211,9 @@ class PdfExportService {
           cellColor = PdfColors.yellow;
           drawBaby = true;
           break;
+        case null:
+          cellColor = PdfColors.white;
+          break;
       }
     }
 
@@ -287,7 +290,7 @@ class PdfExportService {
                       drawBaby ? PdfColors.black : PdfColors.white,
                     ),
                   )
-                else if (entry == null)
+                else if (entry == null || entry.stampType == null)
                   pw.Center(
                     child: pw.Text(
                       '?',
@@ -378,8 +381,11 @@ class PdfExportService {
     final hasFrequency = RegExp(r'\b(x\d+|AD)\b').hasMatch(code);
     if (hasFrequency) return code;
 
-    // Check if it's pure menstrual flow (H, M, L without mucus or sensation)
-    if (RegExp(r'^[HML](-[A-Z]+)?(\s+I)?$').hasMatch(code)) {
+    // Pure bleeding (H, M, L, VL, B, K), plain Dry (0 / VL 0), or intercourse-only (I)
+    // do not receive a synthesized frequency suffix.
+    if (RegExp(
+      r'^(?:(?:H|M|L|VL|B|K)(?:-[A-Z]+)?(?:\s+0)?|0)(\s+I)?$',
+    ).hasMatch(code)) {
       return code;
     }
 
@@ -393,7 +399,8 @@ class PdfExportService {
         if (obs.hasMucus) {
           return obs.mucusPart() == baseCode;
         }
-        return obs.sensation.code == baseCode || obs.mucusPart() == baseCode;
+        return obs.hasSensationOrMucus &&
+            (obs.sensation.code == baseCode || obs.mucusPart() == baseCode);
       }).length;
 
       if (matching > 0) {

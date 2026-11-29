@@ -152,7 +152,7 @@ void main() {
           expect(find.byIcon(Icons.straighten), findsOneWidget);
 
           expect(find.text('Tacky'), findsOneWidget);
-          expect(find.text('1/4 to 3/4 inch stretch'), findsOneWidget);
+          expect(find.text('1/2 to 3/4 inch stretch'), findsOneWidget);
           expect(find.byIcon(Icons.height), findsOneWidget);
 
           expect(find.text('Stretchy (10)'), findsOneWidget);

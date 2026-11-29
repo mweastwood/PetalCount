@@ -211,6 +211,7 @@ mixin _FirebaseCycleOps on _FirebaseDatabaseServiceBase {
   Future<void> saveObservation({
     String? cycleId,
     required DateTime date,
+    bool hasTime = true,
     required Sensation sensation,
     required Stretch stretch,
     required List<MucusColor> colors,
@@ -259,8 +260,9 @@ mixin _FirebaseCycleOps on _FirebaseDatabaseServiceBase {
           .doc(chartId)
           .collection('cycles');
 
-      final isHeavyOrModerate =
-          bleeding == Bleeding.heavy || bleeding == Bleeding.moderate;
+      final isHeavyOrModerateRed =
+          (bleeding == Bleeding.heavy || bleeding == Bleeding.moderate) &&
+          (bleedingColor.isEmpty || bleedingColor == Bleeding.red.code);
 
       String targetCycleId;
 
@@ -296,7 +298,7 @@ mixin _FirebaseCycleOps on _FirebaseDatabaseServiceBase {
         targetCycleId = dateString;
       } else {
         final latest = Cycle.fromMap(eligibleCyclesSnapshot.docs.first.data());
-        if (isHeavyOrModerate) {
+        if (isHeavyOrModerateRed) {
           final autoStart = CreightonLogic.evaluateAutoCycleStart(latest, date);
           if (autoStart != null) {
             final autoStartKey = autoStart.dateKey;
@@ -331,6 +333,7 @@ mixin _FirebaseCycleOps on _FirebaseDatabaseServiceBase {
       final createdObservation = Observation(
         id: CycleCoordinator.generateObservationIdentifier(),
         timestamp: date,
+        hasTime: hasTime,
         sensation: sensation,
         stretch: stretch,
         colors: colors,

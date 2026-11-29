@@ -11,9 +11,7 @@ _DailyEntry _$DailyEntryFromJson(Map json) => _DailyEntry(
   resolvedVdrsCode: json['resolvedVdrsCode'] == null
       ? ''
       : _parseStringFromJson(json['resolvedVdrsCode']),
-  stampType: json['stampType'] == null
-      ? StampType.green
-      : _parseStampTypeFromJson(json['stampType']),
+  stampType: _parseStampTypeFromJson(json['stampType']),
   observations: json['observations'] == null
       ? const <Observation>[]
       : _parseObservationsFromJson(json['observations']),
@@ -33,7 +31,7 @@ Map<String, dynamic> _$DailyEntryToJson(_DailyEntry instance) =>
     <String, dynamic>{
       'date': _serializeDateToDateKey(instance.date),
       'resolvedVdrsCode': instance.resolvedVdrsCode,
-      'stampType': _serializeStampTypeToJson(instance.stampType),
+      'stampType': ?_serializeStampTypeToJson(instance.stampType),
       'observations': _serializeObservationsToJson(instance.observations),
       'painLevel': instance.painLevel,
       'painTypes': instance.painTypes,

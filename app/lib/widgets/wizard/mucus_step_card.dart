@@ -126,7 +126,7 @@ class MucusStepCard extends StatelessWidget {
                     child: OptionCard(
                       label: 'Tacky',
                       icon: Icons.height,
-                      subtitle: '1/4 to 3/4 inch stretch',
+                      subtitle: '1/2 to 3/4 inch stretch',
                       isSelected: stretch == Stretch.tacky,
                       onTap: () => onSelectStretch?.call(Stretch.tacky),
                     ),

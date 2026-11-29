@@ -181,6 +181,14 @@ bool _parseBooleanWithDefaultFalse(Object? rawValue) {
   return false;
 }
 
+bool _parseBooleanWithDefaultTrue(Object? rawValue) {
+  if (rawValue == null) return true;
+  if (rawValue is bool) return rawValue;
+  if (rawValue is String) return rawValue.trim().toLowerCase() == 'true';
+  if (rawValue is num) return rawValue != 0;
+  return true;
+}
+
 double _parseDoubleWithDefaultZero(Object? rawValue) {
   if (rawValue is num) return rawValue.toDouble();
   if (rawValue is String) return double.tryParse(rawValue) ?? 0.0;
@@ -212,6 +220,9 @@ abstract class Observation with _$Observation {
       toJson: _serializeTimestampToJson,
     )
     required DateTime timestamp,
+    @Default(true)
+    @JsonKey(fromJson: _parseBooleanWithDefaultTrue)
+    bool hasTime,
     @Default(Sensation.dry)
     @JsonKey(fromJson: _parseSensationFromJson)
     Sensation sensation,
@@ -253,6 +264,7 @@ abstract class Observation with _$Observation {
   factory Observation({
     required String id,
     required DateTime timestamp,
+    bool hasTime = true,
     required Sensation sensation,
     required Stretch stretch,
     required List<MucusColor> colors,
@@ -268,18 +280,21 @@ abstract class Observation with _$Observation {
     String? userRole,
     bool? isVdrsExplicit,
   }) {
-    final resolvedExplicit =
-        isVdrsExplicit ??
-        (bleeding != Bleeding.none ||
-            stretch != Stretch.none ||
-            colors.isNotEmpty ||
-            consistencies.isNotEmpty ||
-            sensation != Sensation.dry ||
-            frequency != Frequency.none ||
-            intercourse);
+    final hasExplicitVdrsFields =
+        bleeding != Bleeding.none ||
+        stretch != Stretch.none ||
+        colors.isNotEmpty ||
+        consistencies.isNotEmpty ||
+        sensation != Sensation.dry ||
+        frequency != Frequency.none;
+    final isNonVdrsSymptomOnly =
+        !hasExplicitVdrsFields &&
+        (intercourse || painLevel > 0 || painTypes.isNotEmpty);
+    final resolvedExplicit = isVdrsExplicit ?? !isNonVdrsSymptomOnly;
     return Observation.raw(
       id: id,
       timestamp: timestamp,
+      hasTime: hasTime,
       sensation: sensation,
       stretch: stretch,
       colors: colors,
@@ -318,7 +333,50 @@ abstract class Observation with _$Observation {
   bool get hasMucus =>
       stretch != Stretch.none || consistencies.isNotEmpty || colors.isNotEmpty;
   bool get hasBleeding => bleeding != Bleeding.none;
-  bool get isMenstrualFlow => bleeding.isMenstrualFlow;
+
+  /// Human-readable color label for [bleedingColor] (`R`, `B`, `K`).
+  String get bleedingColorLabel {
+    switch (bleedingColor) {
+      case 'R':
+        return 'Red';
+      case 'B':
+        return 'Brown';
+      case 'K':
+        return 'Black';
+      default:
+        return '';
+    }
+  }
+
+  /// Whether bleeding is red (explicit `'R'` or default empty color).
+  /// Brown (`'B'`) and Black (`'K'`) premenstrual/tail-end bleeding return false.
+  bool get isRedBleeding =>
+      hasBleeding &&
+      bleeding != Bleeding.brown &&
+      bleeding != Bleeding.black &&
+      (bleedingColor.isEmpty || bleedingColor == Bleeding.red.code);
+
+  /// True red menstrual flow (Heavy, Moderate, or Light Red).
+  /// Excludes Very Light / Spotting and Brown/Black bleeding per Creighton rules.
+  bool get isMenstrualFlow => isRedBleeding && bleeding.isMenstrualFlow;
+
+  /// Whether this observation represents Heavy or Moderate Red bleeding
+  /// eligible to trigger a new cycle start.
+  bool get isHeavyOrModerateRedBleeding =>
+      isRedBleeding &&
+      (bleeding == Bleeding.heavy || bleeding == Bleeding.moderate);
+
+  /// Whether this observation explicitly records a sensation or mucus observation
+  /// (as opposed to bleeding-only, pain-only, or intercourse-only logs).
+  bool get hasSensationOrMucus =>
+      hasMucus ||
+      sensation != Sensation.dry ||
+      frequency != Frequency.none ||
+      (isVdrsExplicit && !hasBleeding);
+
+  /// Whether this observation contributes fertility data (bleeding, sensation,
+  /// or mucus) as opposed to VDRS-neutral pain-only or intercourse-only logs.
+  bool get hasFertilityData => hasBleeding || hasSensationOrMucus;
 
   /// Comment formatted for display with legacy `'Intercourse'` prefixes stripped.
   String get displayComment =>
@@ -326,7 +384,7 @@ abstract class Observation with _$Observation {
 
   // Generates the standard VDRS code for this specific observation
   String get vdrsCode {
-    if (!isVdrsExplicit && !intercourse && frequency == Frequency.none) {
+    if (!hasFertilityData && !intercourse && frequency == Frequency.none) {
       return '';
     }
     String code;
@@ -337,19 +395,15 @@ abstract class Observation with _$Observation {
           : '';
       final bleedingPart = '$bleedingBaseCode$colorSuffix';
 
-      final isVeryLightOrSpotting =
-          bleeding == Bleeding.veryLight || bleeding == Bleeding.spotting;
-
-      if (isVeryLightOrSpotting ||
-          hasMucus ||
-          (sensation != Sensation.dry && isVdrsExplicit) ||
-          (frequency != Frequency.none && isVdrsExplicit)) {
+      if (hasSensationOrMucus) {
         code = '$bleedingPart ${mucusPart()}';
       } else {
         code = bleedingPart;
       }
-    } else {
+    } else if (hasSensationOrMucus) {
       code = mucusPart();
+    } else {
+      code = '';
     }
 
     if (frequency != Frequency.none) {
@@ -371,32 +425,17 @@ abstract class Observation with _$Observation {
     final containsLubricative = consistencies.contains(Consistency.lubricative);
     final containsPasty = consistencies.contains(Consistency.pasty);
     final containsGummy = consistencies.contains(Consistency.gummy);
-    final hasPeakMucusAttributes =
-        containsLubricative ||
-        stretch == Stretch.stretchy ||
-        colors.contains(MucusColor.clear);
 
-    // Standard Creighton VDRS rules: Pasty (P) and Gummy (G) without Peak-type
-    // overrides map to sticky (6) & cloudy (C), producing 6CP, 6CG, or 6CGP.
-    if (!hasPeakMucusAttributes &&
-        stretch != Stretch.tacky &&
-        (containsPasty || containsGummy)) {
-      if (containsPasty && containsGummy) {
-        return '6CGP';
-      }
-      if (containsPasty) {
-        return '6CP';
-      }
-      if (containsGummy) {
-        return '6CG';
-      }
-    }
+    // If Gummy/Pasty was specified without an explicit stretch, default to Sticky ('6').
+    final stretchCode =
+        (stretch == Stretch.none && (containsPasty || containsGummy))
+        ? Stretch.sticky.code
+        : stretch.code;
 
-    final stretchCode = stretch.code;
-
-    // Color string (e.g. "C/K" or "C" or "Y")
+    // Preserve user-selected colors (e.g. Y, B, R, C/K), defaulting to Cloudy ('C')
+    // only when stretch/sticky consistency is present with no color selected.
     final colorString = colors.isEmpty
-        ? (stretch != Stretch.none ? 'C' : '')
+        ? (stretchCode != Stretch.none.code ? 'C' : '')
         : colors.map((color) => color.code).join('/');
 
     // If it contains Lubricative, form 10DL, 10SL, 10WL (Lubricative sensation upgrades to 10 Peak-type)
@@ -408,17 +447,18 @@ abstract class Observation with _$Observation {
 
       final lubricativeCode = '10${sensationAbbreviation}L';
 
-      final otherConsistencies = consistencies
-          .where((consistency) => consistency != Consistency.lubricative)
-          .map((consistency) => consistency.code)
-          .join('');
+      final otherConsistencies = <String>[
+        if (containsGummy) Consistency.gummy.code,
+        if (containsPasty) Consistency.pasty.code,
+      ].join('');
 
       return '$lubricativeCode$colorString$otherConsistencies';
     }
 
-    final consistencyString = consistencies
-        .map((consistency) => consistency.code)
-        .join('');
+    final consistencyString = <String>[
+      if (containsGummy) Consistency.gummy.code,
+      if (containsPasty) Consistency.pasty.code,
+    ].join('');
     return '$stretchCode$colorString$consistencyString';
   }
 
@@ -452,14 +492,25 @@ abstract class Observation with _$Observation {
       final parsedIntercourse = _parseBooleanWithDefaultFalse(
         normalizedMap['intercourse'],
       );
-      normalizedMap['isVdrsExplicit'] =
+      final parsedPainLevel = _parseDoubleWithDefaultZero(
+        normalizedMap['painLevel'],
+      );
+      final parsedPainTypes = _parseStringListFromJson(
+        normalizedMap['painTypes'],
+      );
+      final hasExplicitVdrsFields =
           parsedBleeding != Bleeding.none ||
           parsedStretch != Stretch.none ||
           parsedColors.isNotEmpty ||
           parsedConsistencies.isNotEmpty ||
           parsedSensation != Sensation.dry ||
-          parsedFrequency != Frequency.none ||
-          parsedIntercourse;
+          parsedFrequency != Frequency.none;
+      final isNonVdrsSymptomOnly =
+          !hasExplicitVdrsFields &&
+          (parsedIntercourse ||
+              parsedPainLevel > 0 ||
+              parsedPainTypes.isNotEmpty);
+      normalizedMap['isVdrsExplicit'] = !isNonVdrsSymptomOnly;
     }
     return Observation.fromJson(normalizedMap);
   }

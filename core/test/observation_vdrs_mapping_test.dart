@@ -273,20 +273,23 @@ void main() {
       expect(item.vdrsCode, 'L');
     });
 
-    test('Very Light Red bleeding maps to "VL 0"', () {
+    test('Very Light Red bleeding maps to "VL" without fabricating dry 0', () {
       final item = obs(bleeding: Bleeding.veryLight, bleedingColor: 'R');
-      expect(item.vdrsCode, 'VL 0');
+      expect(item.vdrsCode, 'VL');
     });
 
-    test('Spotting Red bleeding maps to "VL 0"', () {
+    test('Spotting Red bleeding maps to "VL" without fabricating dry 0', () {
       final item = obs(bleeding: Bleeding.spotting, bleedingColor: 'R');
-      expect(item.vdrsCode, 'VL 0');
+      expect(item.vdrsCode, 'VL');
     });
 
-    test('Spotting Brown bleeding maps to "VL-B 0"', () {
-      final item = obs(bleeding: Bleeding.spotting, bleedingColor: 'B');
-      expect(item.vdrsCode, 'VL-B 0');
-    });
+    test(
+      'Spotting Brown bleeding maps to "VL-B" without fabricating dry 0',
+      () {
+        final item = obs(bleeding: Bleeding.spotting, bleedingColor: 'B');
+        expect(item.vdrsCode, 'VL-B');
+      },
+    );
 
     test(
       'Very Light bleeding with non-dry sensations without mucus maps to "VL 2", "VL 2W", "VL 4"',
@@ -308,17 +311,14 @@ void main() {
       },
     );
 
-    test(
-      'Very Light bleeding with dry sensation and intercourse maps to "VL 0 I"',
-      () {
-        final item = obs(
-          bleeding: Bleeding.veryLight,
-          sensation: Sensation.dry,
-          intercourse: true,
-        );
-        expect(item.vdrsCode, 'VL 0 I');
-      },
-    );
+    test('Very Light bleeding with intercourse maps to "VL I"', () {
+      final item = obs(
+        bleeding: Bleeding.veryLight,
+        sensation: Sensation.dry,
+        intercourse: true,
+      );
+      expect(item.vdrsCode, 'VL I');
+    });
 
     test(
       'Preserves H, M, L mappings without mucus and dry sensation as "H", "M", "L"',
@@ -625,6 +625,128 @@ void main() {
           expect(item.hasMucus, isTrue);
           expect(item.vdrsCode, '0Y');
           expect(item.isPeakType, isFalse);
+        },
+      );
+    },
+  );
+
+  group(
+    '11. Observation Consistency, Neutral Logs & Bleeding Color Helpers',
+    () {
+      test('Gummy and Pasty preserve user-selected mucus colors', () {
+        expect(
+          obs(
+            stretch: Stretch.sticky,
+            colors: [MucusColor.yellow],
+            consistencies: [Consistency.pasty],
+          ).vdrsCode,
+          '6YP',
+        );
+        expect(
+          obs(
+            stretch: Stretch.sticky,
+            colors: [MucusColor.brown],
+            consistencies: [Consistency.gummy],
+          ).vdrsCode,
+          '6BG',
+        );
+        expect(
+          obs(
+            stretch: Stretch.sticky,
+            colors: [MucusColor.red],
+            consistencies: [Consistency.pasty],
+          ).vdrsCode,
+          '6RP',
+        );
+        expect(
+          obs(
+            stretch: Stretch.none,
+            colors: [MucusColor.cloudy, MucusColor.clear],
+            consistencies: [Consistency.pasty],
+          ).vdrsCode,
+          '6C/KP',
+        );
+      });
+
+      test('Intercourse-only observation is VDRS-neutral with badge "I"', () {
+        final item = Observation(
+          id: 'i-only',
+          timestamp: DateTime(2026, 8, 2),
+          sensation: Sensation.dry,
+          stretch: Stretch.none,
+          colors: const [],
+          consistencies: const [],
+          bleeding: Bleeding.none,
+          intercourse: true,
+          userId: 'test_user',
+        );
+        expect(item.isVdrsExplicit, isFalse);
+        expect(item.hasFertilityData, isFalse);
+        expect(item.hasSensationOrMucus, isFalse);
+        expect(item.vdrsCode, 'I');
+      });
+
+      test('Pain-only observation is VDRS-neutral with empty badge', () {
+        final item = Observation(
+          id: 'p-only',
+          timestamp: DateTime(2026, 8, 2),
+          sensation: Sensation.dry,
+          stretch: Stretch.none,
+          colors: const [],
+          consistencies: const [],
+          bleeding: Bleeding.none,
+          painLevel: 4.0,
+          painTypes: const ['Cramps'],
+          userId: 'test_user',
+        );
+        expect(item.isVdrsExplicit, isFalse);
+        expect(item.hasFertilityData, isFalse);
+        expect(item.hasSensationOrMucus, isFalse);
+        expect(item.vdrsCode, '');
+      });
+
+      test('bleedingColorLabel maps R, B, and K accurately', () {
+        expect(
+          obs(bleeding: Bleeding.light, bleedingColor: 'R').bleedingColorLabel,
+          'Red',
+        );
+        expect(
+          obs(bleeding: Bleeding.light, bleedingColor: 'B').bleedingColorLabel,
+          'Brown',
+        );
+        expect(
+          obs(bleeding: Bleeding.light, bleedingColor: 'K').bleedingColorLabel,
+          'Black',
+        );
+        expect(
+          obs(bleeding: Bleeding.light, bleedingColor: '').bleedingColorLabel,
+          '',
+        );
+      });
+
+      test(
+        'isMenstrualFlow and isHeavyOrModerateRedBleeding require Red flow',
+        () {
+          final heavyRed = obs(bleeding: Bleeding.heavy, bleedingColor: 'R');
+          final modDefault = obs(
+            bleeding: Bleeding.moderate,
+            bleedingColor: '',
+          );
+          final lightRed = obs(bleeding: Bleeding.light, bleedingColor: 'R');
+          final heavyBrown = obs(bleeding: Bleeding.heavy, bleedingColor: 'B');
+          final lightBlack = obs(bleeding: Bleeding.light, bleedingColor: 'K');
+          final vlRed = obs(bleeding: Bleeding.veryLight, bleedingColor: 'R');
+
+          expect(heavyRed.isMenstrualFlow, isTrue);
+          expect(heavyRed.isHeavyOrModerateRedBleeding, isTrue);
+          expect(modDefault.isMenstrualFlow, isTrue);
+          expect(modDefault.isHeavyOrModerateRedBleeding, isTrue);
+          expect(lightRed.isMenstrualFlow, isTrue);
+          expect(lightRed.isHeavyOrModerateRedBleeding, isFalse);
+          expect(heavyBrown.isMenstrualFlow, isFalse);
+          expect(heavyBrown.isHeavyOrModerateRedBleeding, isFalse);
+          expect(lightBlack.isMenstrualFlow, isFalse);
+          expect(vlRed.isMenstrualFlow, isFalse);
         },
       );
     },

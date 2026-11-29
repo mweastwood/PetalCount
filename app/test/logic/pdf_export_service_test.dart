@@ -514,7 +514,49 @@ void main() {
         ),
         '10K x2',
       );
+
+      // Bleeding-only VL and plain Dry (0) do not receive a synthesized x1 suffix
+      for (final code in ['VL', 'VL-B', '0', '0 I', 'VL 0', 'VL-B 0']) {
+        expect(
+          PdfExportService.formatObservationCode(
+            DailyEntry(
+              date: date,
+              resolvedVdrsCode: code,
+              stampType: StampType.green,
+              observations: const [],
+              painLevel: 0,
+              painTypes: const [],
+              comments: '',
+            ),
+          ),
+          code,
+        );
+      }
     });
+
+    test(
+      'generatePdfBytes handles VDRS-neutral entries with null stampType',
+      () async {
+        final date = DateTime(2026, 6, 1);
+        final cycle = Cycle(
+          id: 'c-neutral',
+          startDate: date,
+          dailyEntries: {
+            date.dateKey: DailyEntry(
+              date: date,
+              resolvedVdrsCode: 'I',
+              stampType: null,
+              observations: const [],
+              painLevel: 0,
+              painTypes: const [],
+              comments: '',
+            ),
+          },
+        );
+        final bytes = await PdfExportService.generatePdfBytes([cycle]);
+        expect(bytes, isNotEmpty);
+      },
+    );
 
     test(
       'derives baby symbol size from stamp cell height and shared fraction',

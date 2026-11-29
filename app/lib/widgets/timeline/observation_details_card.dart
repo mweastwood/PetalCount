@@ -21,10 +21,16 @@ class ObservationDetailsCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final timeStr = AppDateFormats.timeOfDay.format(observation.timestamp);
+    final headerLabel = observation.hasTime
+        ? (totalCount > 1
+              ? 'Observation #${index + 1} • $timeStr'
+              : 'Observation • $timeStr')
+        : (totalCount > 1 ? 'Observation #${index + 1}' : 'Observation');
     final code = observation.vdrsCode;
 
+    final bleedingColorLabel = observation.bleedingColorLabel;
     final bleedingText = observation.hasBleeding
-        ? '${observation.bleeding.label}${observation.bleedingColor == 'R' ? ' (Red)' : (observation.bleedingColor == 'B' ? ' (Brown)' : '')}'
+        ? '${observation.bleeding.label}${bleedingColorLabel.isNotEmpty ? ' ($bleedingColorLabel)' : ''}'
         : '';
 
     final mucusParts = <String>[];
@@ -45,6 +51,10 @@ class ObservationDetailsCard extends StatelessWidget {
       }
     }
     final mucusText = mucusParts.join(' • ');
+    final isExplicitDry =
+        observation.hasSensationOrMucus &&
+        !observation.hasMucus &&
+        observation.sensation == Sensation.dry;
 
     final hasPain =
         observation.painLevel > 0 || observation.painTypes.isNotEmpty;
@@ -71,15 +81,15 @@ class ObservationDetailsCard extends StatelessWidget {
           Row(
             children: [
               Icon(
-                Icons.access_time_filled,
+                observation.hasTime
+                    ? Icons.access_time_filled
+                    : Icons.event_note,
                 size: 12,
                 color: theme.colorScheme.primary,
               ),
               const SizedBox(width: 4),
               Text(
-                totalCount > 1
-                    ? 'Observation #${index + 1} • $timeStr'
-                    : 'Observation • $timeStr',
+                headerLabel,
                 style: theme.textTheme.labelSmall?.copyWith(
                   fontWeight: FontWeight.bold,
                   color: theme.colorScheme.primary,
@@ -119,6 +129,14 @@ class ObservationDetailsCard extends StatelessWidget {
                   color: Colors.red.shade700,
                   bgColor: Colors.red.shade50,
                   borderColor: Colors.red.shade200,
+                ),
+              if (isExplicitDry)
+                TimelineSummaryChip(
+                  icon: Icons.wb_sunny_outlined,
+                  label: Sensation.dry.label,
+                  color: Colors.green.shade800,
+                  bgColor: Colors.green.shade50,
+                  borderColor: Colors.green.shade200,
                 ),
               if (mucusText.isNotEmpty)
                 TimelineSummaryChip(
