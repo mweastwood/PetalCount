@@ -44,17 +44,19 @@ android {
         }
     }
 
+    val storeFileEnv = System.getenv("ANDROID_KEYSTORE_PATH")
+    val keystorePropertiesFile = rootProject.file("key.properties")
+    val hasReleaseSigning = storeFileEnv != null || keystorePropertiesFile.exists()
+
     signingConfigs {
-        create("release") {
-            val storeFileEnv = System.getenv("ANDROID_KEYSTORE_PATH")
-            if (storeFileEnv != null) {
-                storeFile = file(storeFileEnv)
-                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("ANDROID_KEY_ALIAS")
-                keyPassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
-            } else {
-                val keystorePropertiesFile = rootProject.file("key.properties")
-                if (keystorePropertiesFile.exists()) {
+        if (hasReleaseSigning) {
+            create("release") {
+                if (storeFileEnv != null) {
+                    storeFile = file(storeFileEnv)
+                    storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                    keyAlias = System.getenv("ANDROID_KEY_ALIAS")
+                    keyPassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                } else {
                     val properties = Properties().apply {
                         load(keystorePropertiesFile.inputStream())
                     }
@@ -62,13 +64,6 @@ android {
                     storePassword = properties.getProperty("storePassword")
                     keyAlias = properties.getProperty("keyAlias")
                     keyPassword = properties.getProperty("keyPassword")
-                } else {
-                    // Fallback to debug configuration so local development runs don't break
-                    val debugConfig = signingConfigs.getByName("debug")
-                    storeFile = debugConfig.storeFile
-                    storePassword = debugConfig.storePassword
-                    keyAlias = debugConfig.keyAlias
-                    keyPassword = debugConfig.keyPassword
                 }
             }
         }
@@ -76,7 +71,13 @@ android {
 
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("release")
+            // Fallback to built-in debug signingConfig so local/CI builds without a release keystore
+            // allow AGP to auto-create debug.keystore.
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 }
