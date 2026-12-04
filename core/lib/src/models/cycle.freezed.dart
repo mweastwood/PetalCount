@@ -16,7 +16,7 @@ T _$identity<T>(T value) => value;
 /// @nodoc
 mixin _$Cycle {
 
-@JsonKey(fromJson: _parseCycleIdFromJson) String get id;@JsonKey(fromJson: _parseCycleStartDateFromJson, toJson: _serializeCycleDateToDateKey) DateTime get startDate;@JsonKey(fromJson: _parseCycleEndDateFromJson, toJson: _serializeCycleEndDateToDateKey) DateTime? get endDate;@JsonKey(fromJson: _parseBasicInfertilePatternCodesFromJson) List<String> get bipCodes;@JsonKey(fromJson: _parseDailyEntriesFromJson, toJson: _serializeDailyEntriesToJson) Map<String, DailyEntry> get dailyEntries;
+@JsonKey(fromJson: _parseCycleIdFromJson) String get id;@JsonKey(fromJson: _parseCycleStartDateFromJson, toJson: _serializeCycleDateToDateKey) DateTime get startDate;@JsonKey(fromJson: _parseOptionalCycleDateFromJson, toJson: _serializeOptionalCycleDateToDateKey) DateTime? get endDate;@JsonKey(fromJson: _parseOptionalCycleDateFromJson, toJson: _serializeOptionalCycleDateToDateKey, includeIfNull: false) DateTime? get manualPeakDate;@JsonKey(fromJson: _parseBasicInfertilePatternCodesFromJson) List<String> get bipCodes;@JsonKey(fromJson: _parseDailyEntriesFromJson, toJson: _serializeDailyEntriesToJson) Map<String, DailyEntry> get dailyEntries;
 /// Create a copy of Cycle
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
@@ -30,20 +30,20 @@ $CycleCopyWith<Cycle> get copyWith => _$CycleCopyWithImpl<Cycle>(this as Cycle, 
 @override
 bool operator ==(Object other) {
   final _this = this as Cycle;
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is Cycle&&(identical(other.id, _this.id) || other.id == _this.id)&&(identical(other.startDate, _this.startDate) || other.startDate == _this.startDate)&&(identical(other.endDate, _this.endDate) || other.endDate == _this.endDate)&&const DeepCollectionEquality().equals(other.bipCodes, _this.bipCodes)&&const DeepCollectionEquality().equals(other.dailyEntries, _this.dailyEntries));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is Cycle&&(identical(other.id, _this.id) || other.id == _this.id)&&(identical(other.startDate, _this.startDate) || other.startDate == _this.startDate)&&(identical(other.endDate, _this.endDate) || other.endDate == _this.endDate)&&(identical(other.manualPeakDate, _this.manualPeakDate) || other.manualPeakDate == _this.manualPeakDate)&&const DeepCollectionEquality().equals(other.bipCodes, _this.bipCodes)&&const DeepCollectionEquality().equals(other.dailyEntries, _this.dailyEntries));
 }
 
 @JsonKey(includeFromJson: false, includeToJson: false)
 @override
 int get hashCode {
   final _this = this as Cycle;
-  return Object.hash(runtimeType,_this.id,_this.startDate,_this.endDate,const DeepCollectionEquality().hash(_this.bipCodes),const DeepCollectionEquality().hash(_this.dailyEntries));
+  return Object.hash(runtimeType,_this.id,_this.startDate,_this.endDate,_this.manualPeakDate,const DeepCollectionEquality().hash(_this.bipCodes),const DeepCollectionEquality().hash(_this.dailyEntries));
 }
 
 @override
 String toString() {
   final _this = this as Cycle;
-  return 'Cycle(id: ${_this.id}, startDate: ${_this.startDate}, endDate: ${_this.endDate}, bipCodes: ${_this.bipCodes}, dailyEntries: ${_this.dailyEntries})';
+  return 'Cycle(id: ${_this.id}, startDate: ${_this.startDate}, endDate: ${_this.endDate}, manualPeakDate: ${_this.manualPeakDate}, bipCodes: ${_this.bipCodes}, dailyEntries: ${_this.dailyEntries})';
 }
 
 
@@ -54,7 +54,7 @@ abstract mixin class $CycleCopyWith<$Res>  {
   factory $CycleCopyWith(Cycle value, $Res Function(Cycle) _then) = _$CycleCopyWithImpl;
 @useResult
 $Res call({
-@JsonKey(fromJson: _parseCycleIdFromJson) String id,@JsonKey(fromJson: _parseCycleStartDateFromJson, toJson: _serializeCycleDateToDateKey) DateTime startDate,@JsonKey(fromJson: _parseCycleEndDateFromJson, toJson: _serializeCycleEndDateToDateKey) DateTime? endDate,@JsonKey(fromJson: _parseBasicInfertilePatternCodesFromJson) List<String> bipCodes,@JsonKey(fromJson: _parseDailyEntriesFromJson, toJson: _serializeDailyEntriesToJson) Map<String, DailyEntry> dailyEntries
+@JsonKey(fromJson: _parseCycleIdFromJson) String id,@JsonKey(fromJson: _parseCycleStartDateFromJson, toJson: _serializeCycleDateToDateKey) DateTime startDate,@JsonKey(fromJson: _parseOptionalCycleDateFromJson, toJson: _serializeOptionalCycleDateToDateKey) DateTime? endDate,@JsonKey(fromJson: _parseOptionalCycleDateFromJson, toJson: _serializeOptionalCycleDateToDateKey, includeIfNull: false) DateTime? manualPeakDate,@JsonKey(fromJson: _parseBasicInfertilePatternCodesFromJson) List<String> bipCodes,@JsonKey(fromJson: _parseDailyEntriesFromJson, toJson: _serializeDailyEntriesToJson) Map<String, DailyEntry> dailyEntries
 });
 
 
@@ -71,11 +71,12 @@ class _$CycleCopyWithImpl<$Res>
 
 /// Create a copy of Cycle
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') @override $Res call({Object? id = null,Object? startDate = null,Object? endDate = freezed,Object? bipCodes = null,Object? dailyEntries = null,}) {
+@pragma('vm:prefer-inline') @override $Res call({Object? id = null,Object? startDate = null,Object? endDate = freezed,Object? manualPeakDate = freezed,Object? bipCodes = null,Object? dailyEntries = null,}) {
   return _then(Cycle(
 id: null == id ? _self.id : id // ignore: cast_nullable_to_non_nullable
 as String,startDate: null == startDate ? _self.startDate : startDate // ignore: cast_nullable_to_non_nullable
 as DateTime,endDate: freezed == endDate ? _self.endDate : endDate // ignore: cast_nullable_to_non_nullable
+as DateTime?,manualPeakDate: freezed == manualPeakDate ? _self.manualPeakDate : manualPeakDate // ignore: cast_nullable_to_non_nullable
 as DateTime?,bipCodes: null == bipCodes ? _self.bipCodes : bipCodes // ignore: cast_nullable_to_non_nullable
 as List<String>,dailyEntries: null == dailyEntries ? _self.dailyEntries : dailyEntries // ignore: cast_nullable_to_non_nullable
 as Map<String, DailyEntry>,
@@ -163,10 +164,10 @@ return raw(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function(@JsonKey(fromJson: _parseCycleIdFromJson)  String id, @JsonKey(fromJson: _parseCycleStartDateFromJson, toJson: _serializeCycleDateToDateKey)  DateTime startDate, @JsonKey(fromJson: _parseCycleEndDateFromJson, toJson: _serializeCycleEndDateToDateKey)  DateTime? endDate, @JsonKey(fromJson: _parseBasicInfertilePatternCodesFromJson)  List<String> bipCodes, @JsonKey(fromJson: _parseDailyEntriesFromJson, toJson: _serializeDailyEntriesToJson)  Map<String, DailyEntry> dailyEntries)?  raw,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function(@JsonKey(fromJson: _parseCycleIdFromJson)  String id, @JsonKey(fromJson: _parseCycleStartDateFromJson, toJson: _serializeCycleDateToDateKey)  DateTime startDate, @JsonKey(fromJson: _parseOptionalCycleDateFromJson, toJson: _serializeOptionalCycleDateToDateKey)  DateTime? endDate, @JsonKey(fromJson: _parseOptionalCycleDateFromJson, toJson: _serializeOptionalCycleDateToDateKey, includeIfNull: false)  DateTime? manualPeakDate, @JsonKey(fromJson: _parseBasicInfertilePatternCodesFromJson)  List<String> bipCodes, @JsonKey(fromJson: _parseDailyEntriesFromJson, toJson: _serializeDailyEntriesToJson)  Map<String, DailyEntry> dailyEntries)?  raw,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case _Cycle() when raw != null:
-return raw(_that.id,_that.startDate,_that.endDate,_that.bipCodes,_that.dailyEntries);case _:
+return raw(_that.id,_that.startDate,_that.endDate,_that.manualPeakDate,_that.bipCodes,_that.dailyEntries);case _:
   return orElse();
 
 }
@@ -184,10 +185,10 @@ return raw(_that.id,_that.startDate,_that.endDate,_that.bipCodes,_that.dailyEntr
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function(@JsonKey(fromJson: _parseCycleIdFromJson)  String id, @JsonKey(fromJson: _parseCycleStartDateFromJson, toJson: _serializeCycleDateToDateKey)  DateTime startDate, @JsonKey(fromJson: _parseCycleEndDateFromJson, toJson: _serializeCycleEndDateToDateKey)  DateTime? endDate, @JsonKey(fromJson: _parseBasicInfertilePatternCodesFromJson)  List<String> bipCodes, @JsonKey(fromJson: _parseDailyEntriesFromJson, toJson: _serializeDailyEntriesToJson)  Map<String, DailyEntry> dailyEntries)  raw,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function(@JsonKey(fromJson: _parseCycleIdFromJson)  String id, @JsonKey(fromJson: _parseCycleStartDateFromJson, toJson: _serializeCycleDateToDateKey)  DateTime startDate, @JsonKey(fromJson: _parseOptionalCycleDateFromJson, toJson: _serializeOptionalCycleDateToDateKey)  DateTime? endDate, @JsonKey(fromJson: _parseOptionalCycleDateFromJson, toJson: _serializeOptionalCycleDateToDateKey, includeIfNull: false)  DateTime? manualPeakDate, @JsonKey(fromJson: _parseBasicInfertilePatternCodesFromJson)  List<String> bipCodes, @JsonKey(fromJson: _parseDailyEntriesFromJson, toJson: _serializeDailyEntriesToJson)  Map<String, DailyEntry> dailyEntries)  raw,}) {final _that = this;
 switch (_that) {
 case _Cycle():
-return raw(_that.id,_that.startDate,_that.endDate,_that.bipCodes,_that.dailyEntries);case _:
+return raw(_that.id,_that.startDate,_that.endDate,_that.manualPeakDate,_that.bipCodes,_that.dailyEntries);case _:
   throw StateError('Unexpected subclass');
 
 }
@@ -204,10 +205,10 @@ return raw(_that.id,_that.startDate,_that.endDate,_that.bipCodes,_that.dailyEntr
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function(@JsonKey(fromJson: _parseCycleIdFromJson)  String id, @JsonKey(fromJson: _parseCycleStartDateFromJson, toJson: _serializeCycleDateToDateKey)  DateTime startDate, @JsonKey(fromJson: _parseCycleEndDateFromJson, toJson: _serializeCycleEndDateToDateKey)  DateTime? endDate, @JsonKey(fromJson: _parseBasicInfertilePatternCodesFromJson)  List<String> bipCodes, @JsonKey(fromJson: _parseDailyEntriesFromJson, toJson: _serializeDailyEntriesToJson)  Map<String, DailyEntry> dailyEntries)?  raw,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function(@JsonKey(fromJson: _parseCycleIdFromJson)  String id, @JsonKey(fromJson: _parseCycleStartDateFromJson, toJson: _serializeCycleDateToDateKey)  DateTime startDate, @JsonKey(fromJson: _parseOptionalCycleDateFromJson, toJson: _serializeOptionalCycleDateToDateKey)  DateTime? endDate, @JsonKey(fromJson: _parseOptionalCycleDateFromJson, toJson: _serializeOptionalCycleDateToDateKey, includeIfNull: false)  DateTime? manualPeakDate, @JsonKey(fromJson: _parseBasicInfertilePatternCodesFromJson)  List<String> bipCodes, @JsonKey(fromJson: _parseDailyEntriesFromJson, toJson: _serializeDailyEntriesToJson)  Map<String, DailyEntry> dailyEntries)?  raw,}) {final _that = this;
 switch (_that) {
 case _Cycle() when raw != null:
-return raw(_that.id,_that.startDate,_that.endDate,_that.bipCodes,_that.dailyEntries);case _:
+return raw(_that.id,_that.startDate,_that.endDate,_that.manualPeakDate,_that.bipCodes,_that.dailyEntries);case _:
   return null;
 
 }
@@ -219,12 +220,13 @@ return raw(_that.id,_that.startDate,_that.endDate,_that.bipCodes,_that.dailyEntr
 @JsonSerializable()
 
 class _Cycle extends Cycle {
-  const _Cycle({@JsonKey(fromJson: _parseCycleIdFromJson) this.id = '', @JsonKey(fromJson: _parseCycleStartDateFromJson, toJson: _serializeCycleDateToDateKey) required this.startDate, @JsonKey(fromJson: _parseCycleEndDateFromJson, toJson: _serializeCycleEndDateToDateKey) this.endDate, @JsonKey(fromJson: _parseBasicInfertilePatternCodesFromJson)  List<String> bipCodes = const <String>[], @JsonKey(fromJson: _parseDailyEntriesFromJson, toJson: _serializeDailyEntriesToJson)  Map<String, DailyEntry> dailyEntries = const <String, DailyEntry>{}}): _bipCodes = bipCodes,_dailyEntries = dailyEntries,super._();
+  const _Cycle({@JsonKey(fromJson: _parseCycleIdFromJson) this.id = '', @JsonKey(fromJson: _parseCycleStartDateFromJson, toJson: _serializeCycleDateToDateKey) required this.startDate, @JsonKey(fromJson: _parseOptionalCycleDateFromJson, toJson: _serializeOptionalCycleDateToDateKey) this.endDate, @JsonKey(fromJson: _parseOptionalCycleDateFromJson, toJson: _serializeOptionalCycleDateToDateKey, includeIfNull: false) this.manualPeakDate, @JsonKey(fromJson: _parseBasicInfertilePatternCodesFromJson)  List<String> bipCodes = const <String>[], @JsonKey(fromJson: _parseDailyEntriesFromJson, toJson: _serializeDailyEntriesToJson)  Map<String, DailyEntry> dailyEntries = const <String, DailyEntry>{}}): _bipCodes = bipCodes,_dailyEntries = dailyEntries,super._();
   factory _Cycle.fromJson(Map<String, dynamic> json) => _$CycleFromJson(json);
 
 @override@JsonKey(fromJson: _parseCycleIdFromJson) final  String id;
 @override@JsonKey(fromJson: _parseCycleStartDateFromJson, toJson: _serializeCycleDateToDateKey) final  DateTime startDate;
-@override@JsonKey(fromJson: _parseCycleEndDateFromJson, toJson: _serializeCycleEndDateToDateKey) final  DateTime? endDate;
+@override@JsonKey(fromJson: _parseOptionalCycleDateFromJson, toJson: _serializeOptionalCycleDateToDateKey) final  DateTime? endDate;
+@override@JsonKey(fromJson: _parseOptionalCycleDateFromJson, toJson: _serializeOptionalCycleDateToDateKey, includeIfNull: false) final  DateTime? manualPeakDate;
  final  List<String> _bipCodes;
 @override@JsonKey(fromJson: _parseBasicInfertilePatternCodesFromJson) List<String> get bipCodes {
   if (_bipCodes is EqualUnmodifiableListView) return _bipCodes;
@@ -253,18 +255,18 @@ Map<String, dynamic> toJson() {
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is _Cycle&&(identical(other.id, id) || other.id == id)&&(identical(other.startDate, startDate) || other.startDate == startDate)&&(identical(other.endDate, endDate) || other.endDate == endDate)&&const DeepCollectionEquality().equals(other.bipCodes, _bipCodes)&&const DeepCollectionEquality().equals(other.dailyEntries, _dailyEntries));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is _Cycle&&(identical(other.id, id) || other.id == id)&&(identical(other.startDate, startDate) || other.startDate == startDate)&&(identical(other.endDate, endDate) || other.endDate == endDate)&&(identical(other.manualPeakDate, manualPeakDate) || other.manualPeakDate == manualPeakDate)&&const DeepCollectionEquality().equals(other.bipCodes, _bipCodes)&&const DeepCollectionEquality().equals(other.dailyEntries, _dailyEntries));
 }
 
 @JsonKey(includeFromJson: false, includeToJson: false)
 @override
 int get hashCode {
-    return Object.hash(runtimeType,id,startDate,endDate,const DeepCollectionEquality().hash(_bipCodes),const DeepCollectionEquality().hash(_dailyEntries));
+    return Object.hash(runtimeType,id,startDate,endDate,manualPeakDate,const DeepCollectionEquality().hash(_bipCodes),const DeepCollectionEquality().hash(_dailyEntries));
 }
 
 @override
 String toString() {
-    return 'Cycle.raw(id: $id, startDate: $startDate, endDate: $endDate, bipCodes: $bipCodes, dailyEntries: $dailyEntries)';
+    return 'Cycle.raw(id: $id, startDate: $startDate, endDate: $endDate, manualPeakDate: $manualPeakDate, bipCodes: $bipCodes, dailyEntries: $dailyEntries)';
 }
 
 
@@ -275,7 +277,7 @@ abstract mixin class _$CycleCopyWith<$Res> implements $CycleCopyWith<$Res> {
   factory _$CycleCopyWith(_Cycle value, $Res Function(_Cycle) _then) = __$CycleCopyWithImpl;
 @override @useResult
 $Res call({
-@JsonKey(fromJson: _parseCycleIdFromJson) String id,@JsonKey(fromJson: _parseCycleStartDateFromJson, toJson: _serializeCycleDateToDateKey) DateTime startDate,@JsonKey(fromJson: _parseCycleEndDateFromJson, toJson: _serializeCycleEndDateToDateKey) DateTime? endDate,@JsonKey(fromJson: _parseBasicInfertilePatternCodesFromJson) List<String> bipCodes,@JsonKey(fromJson: _parseDailyEntriesFromJson, toJson: _serializeDailyEntriesToJson) Map<String, DailyEntry> dailyEntries
+@JsonKey(fromJson: _parseCycleIdFromJson) String id,@JsonKey(fromJson: _parseCycleStartDateFromJson, toJson: _serializeCycleDateToDateKey) DateTime startDate,@JsonKey(fromJson: _parseOptionalCycleDateFromJson, toJson: _serializeOptionalCycleDateToDateKey) DateTime? endDate,@JsonKey(fromJson: _parseOptionalCycleDateFromJson, toJson: _serializeOptionalCycleDateToDateKey, includeIfNull: false) DateTime? manualPeakDate,@JsonKey(fromJson: _parseBasicInfertilePatternCodesFromJson) List<String> bipCodes,@JsonKey(fromJson: _parseDailyEntriesFromJson, toJson: _serializeDailyEntriesToJson) Map<String, DailyEntry> dailyEntries
 });
 
 
@@ -292,11 +294,12 @@ class __$CycleCopyWithImpl<$Res>
 
 /// Create a copy of Cycle
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? id = null,Object? startDate = null,Object? endDate = freezed,Object? bipCodes = null,Object? dailyEntries = null,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? id = null,Object? startDate = null,Object? endDate = freezed,Object? manualPeakDate = freezed,Object? bipCodes = null,Object? dailyEntries = null,}) {
   return _then(_Cycle(
 id: null == id ? _self.id : id // ignore: cast_nullable_to_non_nullable
 as String,startDate: null == startDate ? _self.startDate : startDate // ignore: cast_nullable_to_non_nullable
 as DateTime,endDate: freezed == endDate ? _self.endDate : endDate // ignore: cast_nullable_to_non_nullable
+as DateTime?,manualPeakDate: freezed == manualPeakDate ? _self.manualPeakDate : manualPeakDate // ignore: cast_nullable_to_non_nullable
 as DateTime?,bipCodes: null == bipCodes ? _self._bipCodes : bipCodes // ignore: cast_nullable_to_non_nullable
 as List<String>,dailyEntries: null == dailyEntries ? _self._dailyEntries : dailyEntries // ignore: cast_nullable_to_non_nullable
 as Map<String, DailyEntry>,

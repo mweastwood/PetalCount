@@ -129,6 +129,24 @@ mixin _InMemoryCycleOps on _InMemoryDatabaseServiceBase {
   }
 
   @override
+  Future<void> updateManualPeakDate(String cycleId, DateTime? peakDate) async {
+    final chartId = _chartId;
+    if (chartId == null) return;
+
+    final cycleData = _cycles[chartId]?[cycleId];
+    if (cycleData == null) return;
+
+    final cycle = Cycle.fromMap(cycleData);
+    final updatedCycle = CycleCoordinator.recalculateCycleWithManualPeakDate(
+      targetCycle: cycle,
+      manualPeakDate: peakDate,
+    );
+
+    _cycles[chartId]![cycleId] = updatedCycle.toMap();
+    _emitCycles();
+  }
+
+  @override
   Future<void> saveObservation({
     String? cycleId,
     required DateTime date,

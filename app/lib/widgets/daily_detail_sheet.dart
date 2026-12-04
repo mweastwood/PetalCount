@@ -222,7 +222,9 @@ class DailyDetailSheet extends StatelessWidget {
               children: [
                 CreightonStampWidget.badge(
                   stampType: activeEntry.stampType,
-                  peakDayLabel: activeEntry.peakDayLabel,
+                  peakDayLabel:
+                      activeEntry.peakDayLabel ??
+                      activeCycle.peakDayLabelForDate(activeEntry.date),
                   date: activeEntry.date,
                 ),
                 const SizedBox(width: 12),

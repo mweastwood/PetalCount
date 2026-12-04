@@ -232,5 +232,36 @@ void main() {
         );
       },
     );
+
+    testWidgets(
+      'renders P on an unlogged manualPeakDate and includes it even when past todayOverride',
+      (WidgetTester tester) async {
+        final startDate = DateTime(2026, 6, 1);
+        final manualPeak = DateTime(2026, 6, 4);
+        final cycle = Cycle(
+          id: 'cycle_1',
+          startDate: startDate,
+          manualPeakDate: manualPeak,
+          dailyEntries: const {},
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: ObservationsScreen(
+                cycles: [cycle],
+                todayOverride: DateTime(2026, 6, 3),
+                onSelectEntry: (entry, c) {},
+                onAddForDate: (c, d) {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('P'), findsOneWidget);
+        expect(find.text('4'), findsOneWidget);
+      },
+    );
   });
 }

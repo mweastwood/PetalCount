@@ -71,7 +71,9 @@ class ChartGridStampCell extends StatelessWidget {
               // TOP EDGE-TO-EDGE STICKER BOX
               CreightonStampWidget.gridSticker(
                 stampType: currentEntry?.stampType,
-                peakDayLabel: currentEntry?.peakDayLabel,
+                peakDayLabel:
+                    currentEntry?.peakDayLabel ??
+                    cycle.peakDayLabelForDate(dayDate),
                 date: dayDate,
               ),
               // BOTTOM CELL DATA SECTION

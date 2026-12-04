@@ -11,12 +11,14 @@ DateTime _parseCycleStartDateFromJson(Object? rawDate) =>
 
 String _serializeCycleDateToDateKey(DateTime date) => date.dateKey;
 
-DateTime? _parseCycleEndDateFromJson(Object? rawDate) {
+DateTime? _parseOptionalCycleDateFromJson(Object? rawDate) {
   if (rawDate == null) return null;
-  return parseIsoDate(rawDate.toString());
+  final trimmed = rawDate.toString().trim();
+  if (trimmed.isEmpty) return null;
+  return parseIsoDate(trimmed);
 }
 
-String? _serializeCycleEndDateToDateKey(DateTime? date) => date?.dateKey;
+String? _serializeOptionalCycleDateToDateKey(DateTime? date) => date?.dateKey;
 
 List<String> _parseBasicInfertilePatternCodesFromJson(Object? rawValue) {
   if (rawValue is! List) return const [];
@@ -56,10 +58,16 @@ abstract class Cycle with _$Cycle {
     )
     required DateTime startDate,
     @JsonKey(
-      fromJson: _parseCycleEndDateFromJson,
-      toJson: _serializeCycleEndDateToDateKey,
+      fromJson: _parseOptionalCycleDateFromJson,
+      toJson: _serializeOptionalCycleDateToDateKey,
     )
     DateTime? endDate,
+    @JsonKey(
+      fromJson: _parseOptionalCycleDateFromJson,
+      toJson: _serializeOptionalCycleDateToDateKey,
+      includeIfNull: false,
+    )
+    DateTime? manualPeakDate,
     @Default(<String>[])
     @JsonKey(fromJson: _parseBasicInfertilePatternCodesFromJson)
     List<String> bipCodes,
@@ -75,6 +83,7 @@ abstract class Cycle with _$Cycle {
     required String id,
     required DateTime startDate,
     DateTime? endDate,
+    DateTime? manualPeakDate,
     List<String> bipCodes = const [],
     Map<String, DailyEntry> dailyEntries = const {},
   }) {
@@ -82,6 +91,7 @@ abstract class Cycle with _$Cycle {
       id: id,
       startDate: startDate.toNormalizedDate(),
       endDate: endDate?.toNormalizedDate(),
+      manualPeakDate: manualPeakDate?.toNormalizedDate(),
       bipCodes: bipCodes,
       dailyEntries: dailyEntries,
     );
@@ -103,12 +113,37 @@ abstract class Cycle with _$Cycle {
     return list;
   }
 
+  /// Returns the effective Peak Day for this cycle: [manualPeakDate] if
+  /// manually overridden, otherwise the date of the entry labeled `'P'`.
+  DateTime? get effectivePeakDate {
+    if (manualPeakDate != null) return manualPeakDate;
+    for (final entry in sortedEntries) {
+      if (entry.isPeakDay) {
+        return entry.date;
+      }
+    }
+    return null;
+  }
+
+  /// Returns the Peak Day label (`'P'`, `'1'`, `'2'`, `'3'`) for [date],
+  /// falling back to `'P'` when [date] matches [manualPeakDate] even if no
+  /// [DailyEntry] exists on that date yet.
+  String? peakDayLabelForDate(DateTime date) {
+    final dateKey = date.dateKey;
+    final entryLabel = dailyEntries[dateKey]?.peakDayLabel;
+    if (entryLabel != null) return entryLabel;
+    if (manualPeakDate != null && manualPeakDate!.dateKey == dateKey) {
+      return 'P';
+    }
+    return null;
+  }
+
   /// Returns the date of the latest entry in this cycle, or null if [dailyEntries] is empty.
   DateTime? get maxEntryDate =>
       sortedEntries.isEmpty ? null : sortedEntries.last.date;
 
-  /// Calculates the maximum 1-based day index reached by entries or [endDate]
-  /// relative to [startDate].
+  /// Calculates the maximum 1-based day index reached by entries, [endDate],
+  /// or [manualPeakDate] relative to [startDate].
   int get maxDayNumber {
     int cycleMaxDay = 0;
     for (final entry in sortedEntries) {
@@ -121,6 +156,12 @@ abstract class Cycle with _$Cycle {
       final endDayNumber = calendarDaysBetween(startDate, endDate!) + 1;
       if (endDayNumber > cycleMaxDay) {
         cycleMaxDay = endDayNumber;
+      }
+    }
+    if (manualPeakDate != null) {
+      final peakDayNumber = calendarDaysBetween(startDate, manualPeakDate!) + 1;
+      if (peakDayNumber > cycleMaxDay) {
+        cycleMaxDay = peakDayNumber;
       }
     }
     return cycleMaxDay;

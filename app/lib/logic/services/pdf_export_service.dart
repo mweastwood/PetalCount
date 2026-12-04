@@ -229,8 +229,10 @@ class PdfExportService {
 
     // Peak label formatting: "Peak" for 'P', "+1", "+2", "+3" for following days
     String peakLabel = '';
-    if (entry?.peakDayLabel != null) {
-      switch (entry!.peakDayLabel) {
+    final rawPeakLabel =
+        entry?.peakDayLabel ?? cycle.peakDayLabelForDate(dayDate);
+    if (rawPeakLabel != null) {
+      switch (rawPeakLabel) {
         case 'P':
         case 'Peak':
           peakLabel = 'Peak';
@@ -248,7 +250,7 @@ class PdfExportService {
           peakLabel = '+3';
           break;
         default:
-          peakLabel = entry.peakDayLabel!;
+          peakLabel = rawPeakLabel;
       }
     }
 

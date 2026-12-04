@@ -208,6 +208,31 @@ mixin _FirebaseCycleOps on _FirebaseDatabaseServiceBase {
   }
 
   @override
+  Future<void> updateManualPeakDate(String cycleId, DateTime? peakDate) async {
+    final chartId = currentChartId;
+    if (chartId == null) return;
+
+    final cycleRef = _db
+        .collection('charts')
+        .doc(chartId)
+        .collection('cycles')
+        .doc(cycleId);
+
+    await _db.runTransaction((transaction) async {
+      final doc = await transaction.get(cycleRef);
+      if (!doc.exists || doc.data() == null) return;
+
+      final cycle = Cycle.fromMap(doc.data()!);
+      final updatedCycle = CycleCoordinator.recalculateCycleWithManualPeakDate(
+        targetCycle: cycle,
+        manualPeakDate: peakDate,
+      );
+
+      transaction.set(cycleRef, updatedCycle.toMap());
+    });
+  }
+
+  @override
   Future<void> saveObservation({
     String? cycleId,
     required DateTime date,

@@ -71,13 +71,7 @@ class SupplementForecastEngine {
 
   static int? calculateDaysPastPeak(Cycle? cycle, DateTime date) {
     if (cycle == null) return null;
-    DateTime? peakDate;
-    for (final entry in cycle.sortedEntries) {
-      if (entry.isPeakDay) {
-        peakDate = entry.date;
-        break;
-      }
-    }
+    final peakDate = cycle.effectivePeakDate;
     if (peakDate == null) return null;
     return calendarDaysBetween(peakDate, date);
   }

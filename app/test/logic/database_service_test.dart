@@ -382,6 +382,69 @@ void main() {
     });
 
     test(
+      'updateManualPeakDate overrides and clears Peak Day and recalculates entries',
+      () async {
+        await db.createChart();
+
+        final start = DateTime(2026, 6, 1);
+        final d10 = DateTime(2026, 6, 10);
+        final d11 = DateTime(2026, 6, 11);
+        final d12 = DateTime(2026, 6, 12);
+        await db.startNewCycle(start, ['6C']);
+
+        await db.saveObservation(
+          date: d10,
+          sensation: Sensation.wet,
+          stretch: Stretch.stretchy,
+          colors: [MucusColor.clear],
+          consistencies: [Consistency.lubricative],
+          bleeding: Bleeding.none,
+          bleedingColor: '',
+          painLevel: 0,
+          painTypes: [],
+          comment: 'Peak mucus',
+        );
+        await db.saveObservation(
+          date: d11,
+          sensation: Sensation.dry,
+          stretch: Stretch.none,
+          colors: [],
+          consistencies: [],
+          bleeding: Bleeding.none,
+          bleedingColor: '',
+          painLevel: 0,
+          painTypes: [],
+          comment: 'Dry 1',
+        );
+        await db.saveObservation(
+          date: d12,
+          sensation: Sensation.dry,
+          stretch: Stretch.none,
+          colors: [],
+          consistencies: [],
+          bleeding: Bleeding.none,
+          bleedingColor: '',
+          painLevel: 0,
+          painTypes: [],
+          comment: 'Dry 2',
+        );
+
+        await db.updateManualPeakDate(start.dateKey, d11);
+        var cycles = await db.streamCycles().first;
+        expect(cycles.first.manualPeakDate, d11);
+        expect(cycles.first.dailyEntries['2026-06-10']?.peakDayLabel, isNull);
+        expect(cycles.first.dailyEntries['2026-06-11']?.peakDayLabel, 'P');
+        expect(cycles.first.dailyEntries['2026-06-12']?.peakDayLabel, '1');
+
+        await db.updateManualPeakDate(start.dateKey, null);
+        cycles = await db.streamCycles().first;
+        expect(cycles.first.manualPeakDate, isNull);
+        expect(cycles.first.dailyEntries['2026-06-10']?.peakDayLabel, 'P');
+        expect(cycles.first.dailyEntries['2026-06-11']?.peakDayLabel, '1');
+      },
+    );
+
+    test(
       'saveObservation before all existing cycles creates a new cycle starting on observation date (fixes #245)',
       () async {
         await db.createChart();
