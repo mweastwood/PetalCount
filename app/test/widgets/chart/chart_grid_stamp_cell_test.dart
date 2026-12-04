@@ -119,5 +119,29 @@ void main() {
         expect(find.byIcon(Icons.notes), findsOneWidget);
       },
     );
+
+    testWidgets(
+      'displays P badge on an unlogged day matching Cycle.manualPeakDate',
+      (WidgetTester tester) async {
+        final cycleWithManualPeak = cycle.copyWith(manualPeakDate: dayDate);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: ChartGridStampCell(
+                entry: null,
+                dayNum: 3,
+                dayDate: dayDate,
+                cycle: cycleWithManualPeak,
+                onSelectEntry: (_, _) {},
+                onAddForDate: (_, _) {},
+              ),
+            ),
+          ),
+        );
+
+        expect(find.text('P'), findsOneWidget);
+      },
+    );
   });
 }

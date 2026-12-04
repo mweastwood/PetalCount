@@ -146,6 +146,8 @@ class CycleCoordinator {
     )..addAll(targetCycle.dailyEntries);
 
     final updatedPreviousCycle = previousCycle.copyWith(
+      manualPeakDate:
+          targetCycle.manualPeakDate ?? previousCycle.manualPeakDate,
       dailyEntries: mergedDailyEntries,
     );
 

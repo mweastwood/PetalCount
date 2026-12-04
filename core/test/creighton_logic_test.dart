@@ -2753,5 +2753,114 @@ void main() {
         expect(afterSplit[0].manualPeakDate, isNull);
       },
     );
+
+    test(
+      'recalculateCycle stamps a dry day designated as manualPeakDate with greenBaby (fertile) and a bleeding day with red + P',
+      () {
+        final d10 = DateTime(2026, 9, 10);
+        final d11 = DateTime(2026, 9, 11);
+        final dryEntry = CreightonLogic.resolveDailyEntry(
+          date: d10,
+          observations: [
+            Observation(
+              id: 'dry_10',
+              timestamp: d10,
+              sensation: Sensation.dry,
+              stretch: Stretch.none,
+              colors: const [],
+              consistencies: const [],
+              bleeding: Bleeding.none,
+              userId: 'u1',
+            ),
+          ],
+        );
+        final bleedingEntry = CreightonLogic.resolveDailyEntry(
+          date: d11,
+          observations: [
+            Observation(
+              id: 'bleed_11',
+              timestamp: d11,
+              sensation: Sensation.dry,
+              stretch: Stretch.none,
+              colors: const [],
+              consistencies: const [],
+              bleeding: Bleeding.veryLight,
+              bleedingColor: 'R',
+              userId: 'u1',
+            ),
+          ],
+        );
+
+        final dryManualPeak = CreightonLogic.recalculateCycle(
+          entries: [dryEntry, bleedingEntry],
+          bipCodes: const [],
+          manualPeakDate: d10,
+        );
+        expect(dryManualPeak[d10.dateKey]?.peakDayLabel, 'P');
+        expect(dryManualPeak[d10.dateKey]?.stampType, StampType.greenBaby);
+        expect(dryManualPeak[d10.dateKey]?.stampType?.isFertile, isTrue);
+        expect(dryManualPeak[d11.dateKey]?.peakDayLabel, '1');
+        expect(dryManualPeak[d11.dateKey]?.stampType, StampType.red);
+
+        final bleedingManualPeak = CreightonLogic.recalculateCycle(
+          entries: [dryEntry, bleedingEntry],
+          bipCodes: const [],
+          manualPeakDate: d11,
+        );
+        expect(bleedingManualPeak[d10.dateKey]?.peakDayLabel, isNull);
+        expect(bleedingManualPeak[d10.dateKey]?.stampType, StampType.green);
+        expect(bleedingManualPeak[d11.dateKey]?.peakDayLabel, 'P');
+        expect(bleedingManualPeak[d11.dateKey]?.stampType, StampType.red);
+      },
+    );
+
+    test(
+      'recalculateCycle assigns P+1/2/3 and greenBaby stamps when manualPeakDate itself has no logged entry',
+      () {
+        final peakDate = DateTime(2026, 9, 10);
+        final d11 = DateTime(2026, 9, 11);
+        final d12 = DateTime(2026, 9, 12);
+        final d13 = DateTime(2026, 9, 13);
+        final d14 = DateTime(2026, 9, 14);
+
+        DailyEntry dry(DateTime date, String id) =>
+            CreightonLogic.resolveDailyEntry(
+              date: date,
+              observations: [
+                Observation(
+                  id: id,
+                  timestamp: date,
+                  sensation: Sensation.dry,
+                  stretch: Stretch.none,
+                  colors: const [],
+                  consistencies: const [],
+                  bleeding: Bleeding.none,
+                  userId: 'u1',
+                ),
+              ],
+            );
+
+        final recalculated = CreightonLogic.recalculateCycle(
+          entries: [
+            dry(d11, 'd11'),
+            dry(d12, 'd12'),
+            dry(d13, 'd13'),
+            dry(d14, 'd14'),
+          ],
+          bipCodes: const [],
+          manualPeakDate: peakDate,
+        );
+
+        expect(recalculated.containsKey(peakDate.dateKey), isFalse);
+        expect(recalculated[d11.dateKey]?.peakDayLabel, '1');
+        expect(recalculated[d11.dateKey]?.stampType, StampType.greenBaby);
+        expect(recalculated[d12.dateKey]?.peakDayLabel, '2');
+        expect(recalculated[d12.dateKey]?.stampType, StampType.greenBaby);
+        expect(recalculated[d13.dateKey]?.peakDayLabel, '3');
+        expect(recalculated[d13.dateKey]?.stampType, StampType.greenBaby);
+        expect(recalculated[d14.dateKey]?.peakDayLabel, isNull);
+        expect(recalculated[d14.dateKey]?.stampType, StampType.green);
+      },
+    );
   });
 }

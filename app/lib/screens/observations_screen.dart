@@ -63,12 +63,17 @@ class ObservationsScreen extends StatelessWidget {
           nextStart.day,
         ).subtractCalendarDays(1);
       } else {
-        // Active/latest cycle ends at max(today, maxEntryDate)
+        // Active/latest cycle ends at max(today, maxEntryDate, manualPeakDate)
+        DateTime latestDate = today.isAfter(cycleStart) ? today : cycleStart;
         final maxEntry = cycle.maxEntryDate;
-        final maxEntryDate = (maxEntry != null && maxEntry.isAfter(cycleStart))
-            ? maxEntry
-            : cycleStart;
-        cycleEnd = maxEntryDate.isAfter(today) ? maxEntryDate : today;
+        if (maxEntry != null && maxEntry.isAfter(latestDate)) {
+          latestDate = maxEntry;
+        }
+        final manualPeak = cycle.manualPeakDate;
+        if (manualPeak != null && manualPeak.isAfter(latestDate)) {
+          latestDate = manualPeak;
+        }
+        cycleEnd = latestDate;
       }
 
       int totalDays = calendarDaysBetween(cycleStart, cycleEnd);

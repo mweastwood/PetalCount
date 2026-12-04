@@ -730,6 +730,25 @@ void main() {
         expect(pdfText, contains('note'));
       },
     );
+
+    test(
+      'buildDayColumn renders Peak label on an unlogged day matching Cycle.manualPeakDate',
+      () {
+        final start = DateTime(2026, 6, 1);
+        final cycle = Cycle(
+          id: '2026-06-01',
+          startDate: start,
+          manualPeakDate: DateTime(2026, 6, 3),
+        );
+
+        final day2Column =
+            PdfExportService.buildDayColumn(cycle, 2) as pw.Container;
+        final col = day2Column.child as pw.Column;
+        final peakContainer = col.children[0] as pw.Container;
+        final peakText = peakContainer.child as pw.Text;
+        expect(peakText.text.toPlainText(), equals('Peak'));
+      },
+    );
   });
 }
 

@@ -491,8 +491,8 @@ class CreightonLogic {
         }
       } else {
         // Dry day (0, 2, 2W, 4)
-        // Is it in the post-Peak fertile window?
-        if (label != null && label != 'P') {
+        // Peak Day itself (e.g. via manual override) and Peak+1/2/3 are fertile
+        if (label != null) {
           stamp =
               StampType.greenBaby; // Dry but fertile (Green with baby symbol)
         } else {

@@ -7,12 +7,14 @@ class CycleOptionsDialog extends StatelessWidget {
   final Cycle cycle;
   final List<Cycle> cycles;
   final DateTime? targetDate;
+  final DateTime? todayOverride;
 
   const CycleOptionsDialog({
     super.key,
     required this.cycle,
     required this.cycles,
     this.targetDate,
+    this.todayOverride,
   });
 
   static Future<void> show(
@@ -20,6 +22,7 @@ class CycleOptionsDialog extends StatelessWidget {
     required Cycle cycle,
     required List<Cycle> cycles,
     DateTime? targetDate,
+    DateTime? todayOverride,
   }) {
     return showModalBottomSheet(
       context: context,
@@ -30,6 +33,7 @@ class CycleOptionsDialog extends StatelessWidget {
         cycle: cycle,
         cycles: cycles,
         targetDate: targetDate,
+        todayOverride: todayOverride,
       ),
     );
   }
@@ -51,18 +55,30 @@ class CycleOptionsDialog extends StatelessWidget {
             ? sortedCycles[cycleIndex + 1].startDate.subtractCalendarDays(1)
             : null);
 
+    final today = (todayOverride ?? DateTime.now()).toNormalizedDate();
     final firstPeakDate = cycle.startDate.toNormalizedDate();
     final normalizedEndDate = inferredEndDate?.toNormalizedDate();
-    final lastPeakDate =
-        (normalizedEndDate != null &&
-            !normalizedEndDate.isBefore(firstPeakDate))
-        ? normalizedEndDate
-        : DateTime(2100);
+    final DateTime lastPeakDate;
+    if (normalizedEndDate != null &&
+        !normalizedEndDate.isBefore(firstPeakDate)) {
+      lastPeakDate = normalizedEndDate;
+    } else {
+      DateTime openCycleCap = today.isAfter(firstPeakDate)
+          ? today
+          : firstPeakDate;
+      for (final candidate in <DateTime?>[
+        cycle.maxEntryDate?.toNormalizedDate(),
+        cycle.manualPeakDate?.toNormalizedDate(),
+        targetDate?.toNormalizedDate(),
+      ]) {
+        if (candidate != null && candidate.isAfter(openCycleCap)) {
+          openCycleCap = candidate;
+        }
+      }
+      lastPeakDate = openCycleCap;
+    }
     DateTime initialPeakDate =
-        (cycle.manualPeakDate ??
-                targetDate ??
-                cycle.effectivePeakDate ??
-                firstPeakDate)
+        (cycle.manualPeakDate ?? targetDate ?? cycle.effectivePeakDate ?? today)
             .toNormalizedDate();
     if (initialPeakDate.isBefore(firstPeakDate)) {
       initialPeakDate = firstPeakDate;
@@ -137,6 +153,7 @@ class CycleOptionsDialog extends StatelessWidget {
                       targetDate!,
                       cycle.bipCodes,
                     );
+                    if (!messenger.mounted) return;
                     messenger.showSnackBar(
                       SnackBar(
                         content: Text(
@@ -172,14 +189,35 @@ class CycleOptionsDialog extends StatelessWidget {
                     helpText: 'Select Peak Day',
                   );
                   if (picked != null) {
-                    await Services.db.updateManualPeakDate(cycle.id, picked);
-                    messenger.showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          'Peak Day set to ${AppDateFormats.shortMonthDayYear.format(picked)}',
+                    try {
+                      await Services.db.updateManualPeakDate(cycle.id, picked);
+                      if (!messenger.mounted) return;
+                      messenger.showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            'Peak Day set to ${AppDateFormats.shortMonthDayYear.format(picked)}',
+                          ),
                         ),
-                      ),
-                    );
+                      );
+                    } on ArgumentError {
+                      if (!messenger.mounted) return;
+                      messenger.showSnackBar(
+                        const SnackBar(
+                          content: Text(
+                            "Selected Peak Day is outside this cycle's date range.",
+                          ),
+                        ),
+                      );
+                    } catch (_) {
+                      if (!messenger.mounted) return;
+                      messenger.showSnackBar(
+                        const SnackBar(
+                          content: Text(
+                            'Failed to update Peak Day. Please try again.',
+                          ),
+                        ),
+                      );
+                    }
                   }
                 },
               ),
@@ -196,14 +234,26 @@ class CycleOptionsDialog extends StatelessWidget {
                   onTap: () async {
                     final messenger = ScaffoldMessenger.of(context);
                     Navigator.pop(context);
-                    await Services.db.updateManualPeakDate(cycle.id, null);
-                    messenger.showSnackBar(
-                      const SnackBar(
-                        content: Text(
-                          'Manual Peak Day cleared; reverted to automatic detection',
+                    try {
+                      await Services.db.updateManualPeakDate(cycle.id, null);
+                      if (!messenger.mounted) return;
+                      messenger.showSnackBar(
+                        const SnackBar(
+                          content: Text(
+                            'Manual Peak Day cleared; reverted to automatic detection',
+                          ),
                         ),
-                      ),
-                    );
+                      );
+                    } catch (_) {
+                      if (!messenger.mounted) return;
+                      messenger.showSnackBar(
+                        const SnackBar(
+                          content: Text(
+                            'Failed to clear Peak Day. Please try again.',
+                          ),
+                        ),
+                      );
+                    }
                   },
                 ),
               ListTile(
@@ -226,6 +276,7 @@ class CycleOptionsDialog extends StatelessWidget {
                   );
                   if (picked != null) {
                     await Services.db.updateCycleStartDate(cycle.id, picked);
+                    if (!messenger.mounted) return;
                     messenger.showSnackBar(
                       SnackBar(
                         content: Text(
@@ -279,6 +330,7 @@ class CycleOptionsDialog extends StatelessWidget {
 
                     if (confirm == true) {
                       await Services.db.mergeCycleWithPrevious(cycle.id);
+                      if (!messenger.mounted) return;
                       messenger.showSnackBar(
                         const SnackBar(
                           content: Text('Cycle merged into previous cycle'),
