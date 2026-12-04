@@ -57,7 +57,7 @@ void main() {
 
   group('CycleOptionsDialog Render Tests', () {
     testWidgets(
-      'renders Adjust Cycle Start Date, Start New Cycle on [Date], and Delete Cycle Boundary when appropriate',
+      'renders Set Manual Peak Day, Adjust Cycle Start Date, Start New Cycle on [Date], and Delete Cycle Boundary when appropriate',
       (WidgetTester tester) async {
         final targetDate = DateTime(2026, 2, 15);
 
@@ -71,7 +71,7 @@ void main() {
         await tester.pumpAndSettle();
 
         // Verify Dialog Title & Header Info
-        expect(find.text('Cycle Boundary Options'), findsOneWidget);
+        expect(find.text('Cycle Options'), findsOneWidget);
         expect(
           find.text('Current cycle start: February 01, 2026'),
           findsOneWidget,
@@ -85,6 +85,14 @@ void main() {
           ),
           findsOneWidget,
         );
+
+        // Verify "Set Manual Peak Day" option (and Clear option hidden when unset)
+        expect(find.text('Set Manual Peak Day'), findsOneWidget);
+        expect(
+          find.text('Override automatic Peak Day detection for this cycle'),
+          findsOneWidget,
+        );
+        expect(find.text('Clear Manual Peak Day'), findsNothing);
 
         // Verify "Adjust Cycle Start Date" option
         expect(find.text('Adjust Cycle Start Date'), findsOneWidget);
@@ -105,6 +113,64 @@ void main() {
     );
 
     testWidgets(
+      'renders Change Manual Peak Day and Clear Manual Peak Day when manualPeakDate is set',
+      (WidgetTester tester) async {
+        final cycleWithManualPeak = cycle2.copyWith(
+          manualPeakDate: DateTime(2026, 2, 14),
+        );
+
+        await tester.pumpWidget(
+          buildTestWidget(
+            cycle: cycleWithManualPeak,
+            cycles: [cycle1, cycleWithManualPeak],
+            targetDate: null,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Cycle Options'), findsOneWidget);
+        expect(find.text('Change Manual Peak Day'), findsOneWidget);
+        expect(
+          find.text('Manual Peak: Feb 14, 2026 — tap to change'),
+          findsOneWidget,
+        );
+        expect(find.text('Clear Manual Peak Day'), findsOneWidget);
+        expect(
+          find.text('Revert to automatic Creighton Peak Day detection'),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'shows auto-detected Peak Day subtitle when no manual override is set',
+      (WidgetTester tester) async {
+        final peakDate = DateTime(2026, 2, 12);
+        final cycleWithAutoPeak = cycle2.copyWith(
+          dailyEntries: {
+            peakDate.dateKey: DailyEntry.raw(date: peakDate, peakDayLabel: 'P'),
+          },
+        );
+
+        await tester.pumpWidget(
+          buildTestWidget(
+            cycle: cycleWithAutoPeak,
+            cycles: [cycle1, cycleWithAutoPeak],
+            targetDate: null,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Set Manual Peak Day'), findsOneWidget);
+        expect(
+          find.text('Auto-detected: Feb 12, 2026 — tap to override'),
+          findsOneWidget,
+        );
+        expect(find.text('Clear Manual Peak Day'), findsNothing);
+      },
+    );
+
+    testWidgets(
       'hides Start New Cycle on [Date] option when targetDate is null',
       (WidgetTester tester) async {
         await tester.pumpWidget(
@@ -112,8 +178,9 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.text('Cycle Boundary Options'), findsOneWidget);
+        expect(find.text('Cycle Options'), findsOneWidget);
         expect(find.textContaining('Start New Cycle on'), findsNothing);
+        expect(find.text('Set Manual Peak Day'), findsOneWidget);
         expect(find.text('Adjust Cycle Start Date'), findsOneWidget);
         expect(find.text('Delete Cycle Boundary'), findsOneWidget);
       },
@@ -133,8 +200,9 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.text('Cycle Boundary Options'), findsOneWidget);
+        expect(find.text('Cycle Options'), findsOneWidget);
         expect(find.text('Start New Cycle on Jan 15, 2026'), findsOneWidget);
+        expect(find.text('Set Manual Peak Day'), findsOneWidget);
         expect(find.text('Adjust Cycle Start Date'), findsOneWidget);
         expect(find.text('Delete Cycle Boundary'), findsNothing);
       },
@@ -190,15 +258,78 @@ void main() {
         await tester.pumpAndSettle();
 
         // Verify bottom sheet is displayed
-        expect(find.text('Cycle Boundary Options'), findsOneWidget);
+        expect(find.text('Cycle Options'), findsOneWidget);
 
         // Tap "Start New Cycle on Feb 15, 2026"
         await tester.tap(find.text('Start New Cycle on Feb 15, 2026'));
         await tester.pumpAndSettle();
 
         // Verify bottom sheet is closed and SnackBar is shown
-        expect(find.text('Cycle Boundary Options'), findsNothing);
+        expect(find.text('Cycle Options'), findsNothing);
         expect(find.text('New cycle started on Feb 15, 2026'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'tapping Set Manual Peak Day opens DatePicker and sets Peak Day on confirmation',
+      (WidgetTester tester) async {
+        final targetDate = DateTime(2026, 2, 15);
+
+        await tester.pumpWidget(
+          buildTestWidget(
+            cycle: cycle2,
+            cycles: cycles,
+            targetDate: targetDate,
+            openAsBottomSheet: true,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Open Options Dialog'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Set Manual Peak Day'));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(DatePickerDialog), findsOneWidget);
+        expect(find.text('Select Peak Day'), findsOneWidget);
+
+        await tester.tap(find.text('OK'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Cycle Options'), findsNothing);
+        expect(find.text('Peak Day set to Feb 15, 2026'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'tapping Clear Manual Peak Day calls updateManualPeakDate with null and shows SnackBar',
+      (WidgetTester tester) async {
+        final cycleWithManualPeak = cycle2.copyWith(
+          manualPeakDate: DateTime(2026, 2, 14),
+        );
+
+        await tester.pumpWidget(
+          buildTestWidget(
+            cycle: cycleWithManualPeak,
+            cycles: [cycle1, cycleWithManualPeak],
+            targetDate: null,
+            openAsBottomSheet: true,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Open Options Dialog'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Clear Manual Peak Day'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Cycle Options'), findsNothing);
+        expect(
+          find.text('Manual Peak Day cleared; reverted to automatic detection'),
+          findsOneWidget,
+        );
       },
     );
 
@@ -231,7 +362,7 @@ void main() {
         await tester.pumpAndSettle();
 
         // Verify bottom sheet & DatePicker closed, SnackBar shown
-        expect(find.text('Cycle Boundary Options'), findsNothing);
+        expect(find.text('Cycle Options'), findsNothing);
         expect(
           find.textContaining('Cycle start date updated to'),
           findsOneWidget,

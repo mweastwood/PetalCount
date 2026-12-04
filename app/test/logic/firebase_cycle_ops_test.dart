@@ -557,5 +557,76 @@ void main() {
         );
       },
     );
+
+    test(
+      'updateManualPeakDate: sets and clears manualPeakDate and recalculates cycle labels',
+      () async {
+        final d1 = DateTime(2026, 9, 1);
+        final d10 = DateTime(2026, 9, 10);
+        final d11 = DateTime(2026, 9, 11);
+        final d12 = DateTime(2026, 9, 12);
+
+        await service.startNewCycle(d1, ['6C']);
+        await service.saveObservation(
+          date: d10,
+          sensation: Sensation.wet,
+          stretch: Stretch.stretchy,
+          colors: const [MucusColor.clear],
+          consistencies: const [Consistency.lubricative],
+          bleeding: Bleeding.none,
+          bleedingColor: '',
+          painLevel: 0,
+          painTypes: const [],
+          comment: 'Peak mucus',
+        );
+        await service.saveObservation(
+          date: d11,
+          sensation: Sensation.dry,
+          stretch: Stretch.none,
+          colors: const [],
+          consistencies: const [],
+          bleeding: Bleeding.none,
+          bleedingColor: '',
+          painLevel: 0,
+          painTypes: const [],
+          comment: 'Dry 1',
+        );
+        await service.saveObservation(
+          date: d12,
+          sensation: Sensation.dry,
+          stretch: Stretch.none,
+          colors: const [],
+          consistencies: const [],
+          bleeding: Bleeding.none,
+          bleedingColor: '',
+          painLevel: 0,
+          painTypes: const [],
+          comment: 'Dry 2',
+        );
+
+        await service.updateManualPeakDate('2026-09-01', d11);
+        var cycle = (await service.streamCycles().first).first;
+        expect(cycle.manualPeakDate, d11);
+        expect(cycle.dailyEntries['2026-09-10']?.peakDayLabel, isNull);
+        expect(cycle.dailyEntries['2026-09-11']?.peakDayLabel, 'P');
+        expect(cycle.dailyEntries['2026-09-12']?.peakDayLabel, '1');
+        expect(
+          fakeDb.store['charts/$chartId/cycles/2026-09-01']?['manualPeakDate'],
+          '2026-09-11',
+        );
+
+        await service.updateManualPeakDate('2026-09-01', null);
+        cycle = (await service.streamCycles().first).first;
+        expect(cycle.manualPeakDate, isNull);
+        expect(cycle.dailyEntries['2026-09-10']?.peakDayLabel, 'P');
+        expect(cycle.dailyEntries['2026-09-11']?.peakDayLabel, '1');
+        expect(
+          fakeDb.store['charts/$chartId/cycles/2026-09-01']?.containsKey(
+            'manualPeakDate',
+          ),
+          isFalse,
+        );
+      },
+    );
   });
 }

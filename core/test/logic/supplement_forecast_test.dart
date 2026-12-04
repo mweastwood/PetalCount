@@ -361,5 +361,33 @@ void main() {
         }
       },
     );
+
+    test(
+      'uses Cycle.manualPeakDate for Peak-offset scheduling even when no DailyEntry exists on that date',
+      () {
+        final cycle = Cycle(
+          id: 'c1',
+          startDate: DateTime(2026, 8, 12),
+          manualPeakDate: DateTime(2026, 8, 24),
+        );
+
+        final forecast = SupplementForecastEngine.buildForecast(
+          startDate: startDate, // Aug 25 (P+1)
+          supplements: testSupplements,
+          role: UserRole.wife,
+          cycles: [cycle],
+        );
+
+        expect(forecast[0].daysPastPeak, 1);
+        expect(forecast[0].hasPeakOccurred, isTrue);
+        expect(forecast[2].daysPastPeak, 3);
+        expect(
+          forecast[2].scheduledSupplements.any(
+            (s) => s.name.startsWith('Progesterone'),
+          ),
+          isTrue,
+        );
+      },
+    );
   });
 }

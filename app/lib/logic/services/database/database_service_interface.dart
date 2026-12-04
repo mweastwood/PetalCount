@@ -44,6 +44,7 @@ abstract class DatabaseService {
   Future<void> startNewCycle(DateTime startDate, List<String> bipCodes);
   Future<void> deleteCycle(String cycleId);
   Future<void> updateBipCodes(String cycleId, List<String> bipCodes);
+  Future<void> updateManualPeakDate(String cycleId, DateTime? peakDate);
   Future<void> updateCycleStartDate(String cycleId, DateTime newStartDate);
   Future<void> mergeCycleWithPrevious(String cycleId);
 

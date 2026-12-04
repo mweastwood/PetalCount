@@ -9,7 +9,8 @@ part of 'cycle.dart';
 _Cycle _$CycleFromJson(Map json) => _Cycle(
   id: json['id'] == null ? '' : _parseCycleIdFromJson(json['id']),
   startDate: _parseCycleStartDateFromJson(json['startDate']),
-  endDate: _parseCycleEndDateFromJson(json['endDate']),
+  endDate: _parseOptionalCycleDateFromJson(json['endDate']),
+  manualPeakDate: _parseOptionalCycleDateFromJson(json['manualPeakDate']),
   bipCodes: json['bipCodes'] == null
       ? const <String>[]
       : _parseBasicInfertilePatternCodesFromJson(json['bipCodes']),
@@ -21,7 +22,10 @@ _Cycle _$CycleFromJson(Map json) => _Cycle(
 Map<String, dynamic> _$CycleToJson(_Cycle instance) => <String, dynamic>{
   'id': instance.id,
   'startDate': _serializeCycleDateToDateKey(instance.startDate),
-  'endDate': _serializeCycleEndDateToDateKey(instance.endDate),
+  'endDate': _serializeOptionalCycleDateToDateKey(instance.endDate),
+  'manualPeakDate': ?_serializeOptionalCycleDateToDateKey(
+    instance.manualPeakDate,
+  ),
   'bipCodes': instance.bipCodes,
   'dailyEntries': _serializeDailyEntriesToJson(instance.dailyEntries),
 };

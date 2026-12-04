@@ -198,4 +198,42 @@ void main() {
       expect(restored.peakDayLabel, original.peakDayLabel);
     });
   });
+
+  group('Cycle manualPeakDate Deserialization & Helpers', () {
+    test('omits manualPeakDate when null and roundtrips when set', () {
+      final cycleWithoutManualPeak = Cycle(
+        id: '2026-06-01',
+        startDate: DateTime(2026, 6, 1),
+      );
+      final mapWithout = cycleWithoutManualPeak.toMap();
+      expect(mapWithout.containsKey('manualPeakDate'), isFalse);
+      expect(Cycle.fromMap(mapWithout).manualPeakDate, isNull);
+
+      final cycleWithManualPeak = Cycle(
+        id: '2026-06-01',
+        startDate: DateTime(2026, 6, 1),
+        manualPeakDate: DateTime(2026, 6, 14, 15, 30),
+      );
+      expect(cycleWithManualPeak.manualPeakDate, DateTime(2026, 6, 14));
+
+      final mapWith = cycleWithManualPeak.toMap();
+      expect(mapWith['manualPeakDate'], '2026-06-14');
+
+      final restored = Cycle.fromMap(mapWith);
+      expect(restored.manualPeakDate, DateTime(2026, 6, 14));
+      expect(restored.effectivePeakDate, DateTime(2026, 6, 14));
+      expect(restored.peakDayLabelForDate(DateTime(2026, 6, 14)), 'P');
+      expect(restored.peakDayLabelForDate(DateTime(2026, 6, 15)), isNull);
+      expect(restored.maxDayNumber, 14);
+    });
+
+    test('treats empty manualPeakDate string as null', () {
+      final restored = Cycle.fromMap({
+        'id': '2026-06-01',
+        'startDate': '2026-06-01',
+        'manualPeakDate': '',
+      });
+      expect(restored.manualPeakDate, isNull);
+    });
+  });
 }

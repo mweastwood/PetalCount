@@ -94,6 +94,7 @@ class CycleCoordinator {
       id: newCycleIdentifier,
       startDate: normalizedNewStartDate,
       endDate: existingCycle.endDate,
+      manualPeakDate: existingCycle.manualPeakDate,
       bipCodes: existingCycle.bipCodes,
       dailyEntries: existingCycle.dailyEntries,
     );
@@ -195,10 +196,47 @@ class CycleCoordinator {
     final recalculatedEntries = CreightonLogic.recalculateCycle(
       entries: targetCycle.dailyEntries.values.toList(),
       bipCodes: basicInfertilePatternCodes,
+      manualPeakDate: targetCycle.manualPeakDate,
     );
 
     return targetCycle.copyWith(
       bipCodes: basicInfertilePatternCodes,
+      dailyEntries: recalculatedEntries,
+    );
+  }
+
+  /// Recalculates [targetCycle] with an updated [manualPeakDate] override.
+  ///
+  /// Pass `null` to clear any manual override and revert to automatic
+  /// Creighton Peak Day detection. Throws an [ArgumentError] if a non-null
+  /// [manualPeakDate] falls outside [targetCycle]'s date range.
+  static Cycle recalculateCycleWithManualPeakDate({
+    required Cycle targetCycle,
+    required DateTime? manualPeakDate,
+  }) {
+    final normalizedPeakDate = manualPeakDate?.toNormalizedDate();
+    if (normalizedPeakDate != null) {
+      final normalizedStart = targetCycle.startDate.toNormalizedDate();
+      final normalizedEnd = targetCycle.endDate?.toNormalizedDate();
+      if (normalizedPeakDate.isBefore(normalizedStart) ||
+          (normalizedEnd != null &&
+              normalizedPeakDate.isAfter(normalizedEnd))) {
+        throw ArgumentError.value(
+          manualPeakDate,
+          'manualPeakDate',
+          'Manual Peak Day must fall within the cycle date range.',
+        );
+      }
+    }
+
+    final recalculatedEntries = CreightonLogic.recalculateCycle(
+      entries: targetCycle.dailyEntries.values.toList(),
+      bipCodes: targetCycle.bipCodes,
+      manualPeakDate: normalizedPeakDate,
+    );
+
+    return targetCycle.copyWith(
+      manualPeakDate: normalizedPeakDate,
       dailyEntries: recalculatedEntries,
     );
   }
@@ -231,6 +269,7 @@ class CycleCoordinator {
     final recalculatedEntries = CreightonLogic.recalculateCycle(
       entries: currentEntries.values.toList(),
       bipCodes: targetCycle.bipCodes,
+      manualPeakDate: targetCycle.manualPeakDate,
     );
 
     final finalDailyEntry = recalculatedEntries[dateKey] ?? resolvedEntry;
@@ -279,6 +318,7 @@ class CycleCoordinator {
     final recalculatedEntries = CreightonLogic.recalculateCycle(
       entries: currentEntries.values.toList(),
       bipCodes: targetCycle.bipCodes,
+      manualPeakDate: targetCycle.manualPeakDate,
     );
 
     return targetCycle.copyWith(dailyEntries: recalculatedEntries);

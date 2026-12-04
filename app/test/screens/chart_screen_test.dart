@@ -357,17 +357,17 @@ void main() {
       await tester.pumpAndSettle();
 
       // Verify Cycle Options modal bottom sheet is shown
-      expect(find.text('Cycle Boundary Options'), findsOneWidget);
+      expect(find.text('Cycle Options'), findsOneWidget);
 
       // Dismiss dialog
       await tester.tapAt(const Offset(20, 20));
       await tester.pumpAndSettle();
-      expect(find.text('Cycle Boundary Options'), findsNothing);
+      expect(find.text('Cycle Options'), findsNothing);
 
       // Tap settings_suggest button to verify it also opens options dialog
       await tester.tap(find.byIcon(Icons.settings_suggest));
       await tester.pumpAndSettle();
-      expect(find.text('Cycle Boundary Options'), findsOneWidget);
+      expect(find.text('Cycle Options'), findsOneWidget);
 
       // Dismiss dialog
       await tester.tapAt(const Offset(20, 20));

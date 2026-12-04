@@ -2541,5 +2541,217 @@ void main() {
         );
       },
     );
+
+    test(
+      'recalculateCycle respects manualPeakDate override, assigns P/1/2/3 and post-Peak stamps, and restores auto-detection when cleared',
+      () {
+        final d10 = DateTime(2026, 9, 10);
+        final d11 = DateTime(2026, 9, 11);
+        final d12 = DateTime(2026, 9, 12);
+        final d13 = DateTime(2026, 9, 13);
+        final d14 = DateTime(2026, 9, 14);
+
+        final entries = [
+          CreightonLogic.resolveDailyEntry(
+            date: d10,
+            observations: [
+              Observation(
+                id: 'o10',
+                timestamp: d10,
+                sensation: Sensation.wet,
+                stretch: Stretch.stretchy,
+                colors: const [MucusColor.clear],
+                consistencies: const [Consistency.lubricative],
+                bleeding: Bleeding.none,
+                userId: 'u1',
+              ),
+            ],
+          ),
+          CreightonLogic.resolveDailyEntry(
+            date: d11,
+            observations: [
+              Observation(
+                id: 'o11',
+                timestamp: d11,
+                sensation: Sensation.damp,
+                stretch: Stretch.sticky,
+                colors: const [MucusColor.cloudy],
+                consistencies: const [],
+                bleeding: Bleeding.none,
+                userId: 'u1',
+              ),
+            ],
+          ),
+          CreightonLogic.resolveDailyEntry(
+            date: d12,
+            observations: [
+              Observation(
+                id: 'o12',
+                timestamp: d12,
+                sensation: Sensation.dry,
+                stretch: Stretch.none,
+                colors: const [],
+                consistencies: const [],
+                bleeding: Bleeding.none,
+                userId: 'u1',
+              ),
+            ],
+          ),
+          CreightonLogic.resolveDailyEntry(
+            date: d13,
+            observations: [
+              Observation(
+                id: 'o13',
+                timestamp: d13,
+                sensation: Sensation.dry,
+                stretch: Stretch.none,
+                colors: const [],
+                consistencies: const [],
+                bleeding: Bleeding.none,
+                userId: 'u1',
+              ),
+            ],
+          ),
+          CreightonLogic.resolveDailyEntry(
+            date: d14,
+            observations: [
+              Observation(
+                id: 'o14',
+                timestamp: d14,
+                sensation: Sensation.dry,
+                stretch: Stretch.none,
+                colors: const [],
+                consistencies: const [],
+                bleeding: Bleeding.none,
+                userId: 'u1',
+              ),
+            ],
+          ),
+        ];
+
+        // Auto-detection picks d10 as Peak Day
+        final autoRecalc = CreightonLogic.recalculateCycle(
+          entries: entries,
+          bipCodes: const ['6C'],
+        );
+        expect(autoRecalc[d10.dateKey]?.peakDayLabel, 'P');
+        expect(autoRecalc[d11.dateKey]?.peakDayLabel, '1');
+        expect(autoRecalc[d12.dateKey]?.peakDayLabel, '2');
+        expect(autoRecalc[d13.dateKey]?.peakDayLabel, '3');
+        expect(autoRecalc[d14.dateKey]?.peakDayLabel, isNull);
+
+        // Manual override moves Peak Day to d11 (even though d11 is 6C BIP mucus)
+        final manualRecalc = CreightonLogic.recalculateCycle(
+          entries: entries,
+          bipCodes: const ['6C'],
+          manualPeakDate: d11,
+        );
+        expect(manualRecalc[d10.dateKey]?.peakDayLabel, isNull);
+        expect(manualRecalc[d11.dateKey]?.peakDayLabel, 'P');
+        expect(manualRecalc[d11.dateKey]?.stampType, StampType.whiteBaby);
+        expect(manualRecalc[d12.dateKey]?.peakDayLabel, '1');
+        expect(manualRecalc[d12.dateKey]?.stampType, StampType.greenBaby);
+        expect(manualRecalc[d13.dateKey]?.peakDayLabel, '2');
+        expect(manualRecalc[d13.dateKey]?.stampType, StampType.greenBaby);
+        expect(manualRecalc[d14.dateKey]?.peakDayLabel, '3');
+        expect(manualRecalc[d14.dateKey]?.stampType, StampType.greenBaby);
+
+        // Clearing manualPeakDate restores automatic detection
+        final clearedRecalc = CreightonLogic.recalculateCycle(
+          entries: manualRecalc.values.toList(),
+          bipCodes: const ['6C'],
+          manualPeakDate: null,
+        );
+        expect(clearedRecalc[d10.dateKey]?.peakDayLabel, 'P');
+        expect(clearedRecalc[d14.dateKey]?.peakDayLabel, isNull);
+        expect(clearedRecalc[d14.dateKey]?.stampType, StampType.green);
+      },
+    );
+
+    test(
+      'recalculateCycle labels a VDRS-neutral entry with P when it matches manualPeakDate',
+      () {
+        final d10 = DateTime(2026, 9, 10);
+        final d11 = DateTime(2026, 9, 11);
+        final painOnlyEntry = CreightonLogic.resolveDailyEntry(
+          date: d10,
+          observations: [
+            Observation(
+              id: 'p1',
+              timestamp: d10,
+              sensation: Sensation.dry,
+              stretch: Stretch.none,
+              colors: const [],
+              consistencies: const [],
+              bleeding: Bleeding.none,
+              painLevel: 4,
+              painTypes: const ['Cramps'],
+              userId: 'u1',
+            ),
+          ],
+        );
+        final dryNextDay = CreightonLogic.resolveDailyEntry(
+          date: d11,
+          observations: [
+            Observation(
+              id: 'd1',
+              timestamp: d11,
+              sensation: Sensation.dry,
+              stretch: Stretch.none,
+              colors: const [],
+              consistencies: const [],
+              bleeding: Bleeding.none,
+              userId: 'u1',
+            ),
+          ],
+        );
+
+        final recalculated = CreightonLogic.recalculateCycle(
+          entries: [painOnlyEntry, dryNextDay],
+          bipCodes: const [],
+          manualPeakDate: d10,
+        );
+        expect(recalculated[d10.dateKey]?.stampType, isNull);
+        expect(recalculated[d10.dateKey]?.peakDayLabel, 'P');
+        expect(recalculated[d11.dateKey]?.peakDayLabel, '1');
+        expect(recalculated[d11.dateKey]?.stampType, StampType.greenBaby);
+      },
+    );
+
+    test(
+      'reallocateAndRecalculateCycles preserves in-bounds manualPeakDate and clears out-of-bounds manualPeakDate',
+      () {
+        final cycle1 = Cycle(
+          id: '2026-08-01',
+          startDate: DateTime(2026, 8, 1),
+          manualPeakDate: DateTime(2026, 8, 14),
+        );
+        final cycle2 = Cycle(
+          id: '2026-08-20',
+          startDate: DateTime(2026, 8, 20),
+          manualPeakDate: DateTime(2026, 8, 18), // Before cycle2 startDate!
+        );
+
+        final reallocated = CreightonLogic.reallocateAndRecalculateCycles([
+          cycle1,
+          cycle2,
+        ]);
+        expect(reallocated[0].manualPeakDate, DateTime(2026, 8, 14));
+        expect(reallocated[1].manualPeakDate, isNull);
+
+        // Splitting cycle1 on Aug 10 moves cycle1's endDate to Aug 9,
+        // putting Aug 14 out of bounds for cycle1.
+        final splitCycle = Cycle(
+          id: '2026-08-10',
+          startDate: DateTime(2026, 8, 10),
+        );
+        final afterSplit = CreightonLogic.reallocateAndRecalculateCycles([
+          reallocated[0],
+          splitCycle,
+          reallocated[1],
+        ]);
+        expect(afterSplit[0].manualPeakDate, isNull);
+      },
+    );
   });
 }

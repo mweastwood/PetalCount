@@ -132,5 +132,146 @@ void main() {
         expect(deletePlan.cyclesToUpsert, isEmpty);
       },
     );
+
+    test(
+      'recalculateCycleWithManualPeakDate sets, clears, validates bounds, and survives observation/BIP updates',
+      () {
+        final cycle = Cycle(
+          id: '2026-06-01',
+          startDate: DateTime(2026, 6, 1),
+          endDate: DateTime(2026, 6, 28),
+          bipCodes: const ['6C'],
+        );
+
+        final peakObs = Observation(
+          id: 'obs_peak',
+          timestamp: DateTime(2026, 6, 12, 9, 0),
+          sensation: Sensation.wet,
+          stretch: Stretch.stretchy,
+          colors: const [MucusColor.clear],
+          consistencies: const [Consistency.lubricative],
+          bleeding: Bleeding.none,
+          userId: 'u1',
+        );
+        final dryDay13 = Observation(
+          id: 'obs_d13',
+          timestamp: DateTime(2026, 6, 13, 9, 0),
+          sensation: Sensation.dry,
+          stretch: Stretch.none,
+          colors: const [],
+          consistencies: const [],
+          bleeding: Bleeding.none,
+          userId: 'u1',
+        );
+        final dryDay14 = Observation(
+          id: 'obs_d14',
+          timestamp: DateTime(2026, 6, 14, 9, 0),
+          sensation: Sensation.dry,
+          stretch: Stretch.none,
+          colors: const [],
+          consistencies: const [],
+          bleeding: Bleeding.none,
+          userId: 'u1',
+        );
+
+        var current = CycleCoordinator.applyObservationToCycle(
+          targetCycle: cycle,
+          observation: peakObs,
+        ).updatedCycle;
+        current = CycleCoordinator.applyObservationToCycle(
+          targetCycle: current,
+          observation: dryDay13,
+        ).updatedCycle;
+        current = CycleCoordinator.applyObservationToCycle(
+          targetCycle: current,
+          observation: dryDay14,
+        ).updatedCycle;
+
+        expect(current.dailyEntries['2026-06-12']?.peakDayLabel, 'P');
+
+        // Manually override Peak Day to June 13
+        final withManual = CycleCoordinator.recalculateCycleWithManualPeakDate(
+          targetCycle: current,
+          manualPeakDate: DateTime(2026, 6, 13, 18, 45),
+        );
+        expect(withManual.manualPeakDate, DateTime(2026, 6, 13));
+        expect(withManual.dailyEntries['2026-06-12']?.peakDayLabel, isNull);
+        expect(withManual.dailyEntries['2026-06-13']?.peakDayLabel, 'P');
+        expect(withManual.dailyEntries['2026-06-14']?.peakDayLabel, '1');
+
+        // Adding another observation preserves manualPeakDate
+        final dryDay15 = Observation(
+          id: 'obs_d15',
+          timestamp: DateTime(2026, 6, 15, 9, 0),
+          sensation: Sensation.dry,
+          stretch: Stretch.none,
+          colors: const [],
+          consistencies: const [],
+          bleeding: Bleeding.none,
+          userId: 'u1',
+        );
+        final afterAdd = CycleCoordinator.applyObservationToCycle(
+          targetCycle: withManual,
+          observation: dryDay15,
+        ).updatedCycle;
+        expect(afterAdd.manualPeakDate, DateTime(2026, 6, 13));
+        expect(afterAdd.dailyEntries['2026-06-13']?.peakDayLabel, 'P');
+        expect(afterAdd.dailyEntries['2026-06-15']?.peakDayLabel, '2');
+
+        // Updating BIP codes preserves manualPeakDate
+        final afterBip =
+            CycleCoordinator.recalculateCycleWithBasicInfertilePattern(
+              targetCycle: afterAdd,
+              basicInfertilePatternCodes: const ['8C'],
+            );
+        expect(afterBip.manualPeakDate, DateTime(2026, 6, 13));
+        expect(afterBip.dailyEntries['2026-06-13']?.peakDayLabel, 'P');
+
+        // Removing an observation preserves manualPeakDate
+        final afterRemove = CycleCoordinator.removeObservationFromCycle(
+          targetCycle: afterBip,
+          date: DateTime(2026, 6, 15),
+          observationIdentifier: 'obs_d15',
+        )!;
+        expect(afterRemove.manualPeakDate, DateTime(2026, 6, 13));
+        expect(afterRemove.dailyEntries['2026-06-13']?.peakDayLabel, 'P');
+
+        // Updating cycle start date preserves in-bounds manualPeakDate
+        final startUpdatePlan = CycleCoordinator.planUpdateCycleStartDate(
+          existingCycles: [afterRemove],
+          cycleIdentifier: '2026-06-01',
+          newStartDate: DateTime(2026, 6, 2),
+        );
+        expect(
+          startUpdatePlan.cyclesToUpsert.single.manualPeakDate,
+          DateTime(2026, 6, 13),
+        );
+
+        // Clearing manualPeakDate reverts to automatic detection (June 12)
+        final cleared = CycleCoordinator.recalculateCycleWithManualPeakDate(
+          targetCycle: afterRemove,
+          manualPeakDate: null,
+        );
+        expect(cleared.manualPeakDate, isNull);
+        expect(cleared.dailyEntries['2026-06-12']?.peakDayLabel, 'P');
+        expect(cleared.dailyEntries['2026-06-13']?.peakDayLabel, '1');
+
+        // Out-of-bounds manualPeakDate throws ArgumentError
+        expect(
+          () => CycleCoordinator.recalculateCycleWithManualPeakDate(
+            targetCycle: current,
+            manualPeakDate: DateTime(2026, 5, 31),
+          ),
+          throwsArgumentError,
+        );
+        expect(
+          () => CycleCoordinator.recalculateCycleWithManualPeakDate(
+            targetCycle: current,
+            manualPeakDate: DateTime(2026, 6, 29),
+          ),
+          throwsArgumentError,
+        );
+      },
+    );
   });
 }

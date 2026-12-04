@@ -132,7 +132,9 @@ class ObservationsScreen extends StatelessWidget {
               width: 56,
               child: TimelineTrackNode(
                 stampType: entry?.stampType,
-                peakDayLabel: entry?.peakDayLabel,
+                peakDayLabel:
+                    entry?.peakDayLabel ??
+                    item.cycle?.peakDayLabelForDate(item.date),
                 dayNumber: item.dayNumber,
                 date: item.date,
                 onTap: item.cycle != null

@@ -355,6 +355,7 @@ class CreightonLogic {
   static Map<String, DailyEntry> recalculateCycle({
     required List<DailyEntry> entries,
     required List<String> bipCodes,
+    DateTime? manualPeakDate,
   }) {
     if (entries.isEmpty) return {};
 
@@ -368,56 +369,68 @@ class CreightonLogic {
     };
 
     // --- STEP A: IDENTIFY THE PEAK DAY ---
-    // The Peak Day is the last day of Peak-type mucus (10, K, or L)
+    // When manualPeakDate is set, use it directly instead of auto-detecting.
+    // Otherwise, the Peak Day is the last day of Peak-type mucus (10, K, or L)
     // followed by an abrupt shift of non-Peak/dry observations.
     // In the Creighton Model, candidate Peak is inferred immediately on the first day
     // of drying up or non-Peak mucus (Peak+1), labeling 'P' on the Peak Day and starting
     // the post-Peak count ('1', '2', '3'). If Peak-type mucus returns, the prior count
     // is disrupted and resets until another shift is observed.
-    int peakIndex = -1;
+    final normalizedManualPeakDate = manualPeakDate?.toNormalizedDate();
+    DateTime? peakDate = normalizedManualPeakDate;
 
-    for (int index = sortedEntries.length - 1; index >= 0; index--) {
-      if (sortedEntries[index].isPeakType) {
-        // Check if followed by at least 1 day of non-Peak fertility observations
-        bool hasNonPeakShift = true;
-        int postPeakObservationCount = 0;
+    if (peakDate == null) {
+      int peakIndex = -1;
 
-        for (
-          int nextIndex = index + 1;
-          nextIndex < sortedEntries.length;
-          nextIndex++
-        ) {
-          final nextEntry = sortedEntries[nextIndex];
-          if (!_entryHasFertilityData(nextEntry)) {
-            continue;
+      for (int index = sortedEntries.length - 1; index >= 0; index--) {
+        if (sortedEntries[index].isPeakType) {
+          // Check if followed by at least 1 day of non-Peak fertility observations
+          bool hasNonPeakShift = true;
+          int postPeakObservationCount = 0;
+
+          for (
+            int nextIndex = index + 1;
+            nextIndex < sortedEntries.length;
+            nextIndex++
+          ) {
+            final nextEntry = sortedEntries[nextIndex];
+            if (!_entryHasFertilityData(nextEntry)) {
+              continue;
+            }
+            if (nextEntry.isPeakType) {
+              hasNonPeakShift = false;
+              break;
+            }
+            postPeakObservationCount++;
           }
-          if (nextEntry.isPeakType) {
-            hasNonPeakShift = false;
-            break;
-          }
-          postPeakObservationCount++;
-        }
 
-        // Standard Creighton rules infer Peak Day on the abrupt shift
-        // to non-Peak/dry observations (>= 1 post-Peak fertility observation).
-        if (hasNonPeakShift && postPeakObservationCount >= 1) {
-          peakIndex = index;
-          break; // Found the last true Peak Day in the cycle
+          // Standard Creighton rules infer Peak Day on the abrupt shift
+          // to non-Peak/dry observations (>= 1 post-Peak fertility observation).
+          if (hasNonPeakShift && postPeakObservationCount >= 1) {
+            peakIndex = index;
+            break; // Found the last true Peak Day in the cycle
+          }
         }
+      }
+
+      if (peakIndex != -1) {
+        peakDate = sortedEntries[peakIndex].date;
       }
     }
 
     // --- STEP B: ASSIGN STAMPS AND LABELS ---
-    final peakDate = peakIndex != -1 ? sortedEntries[peakIndex].date : null;
-
     for (int index = 0; index < sortedEntries.length; index++) {
       final entry = sortedEntries[index];
 
-      // Leave VDRS-neutral entries (pain-only / intercourse-only) un-stamped.
+      // Leave VDRS-neutral entries (pain-only / intercourse-only) un-stamped,
+      // while preserving a 'P' label if this exact date is a manual Peak Day.
       if (!_entryHasFertilityData(entry)) {
+        final isManualPeakDay =
+            normalizedManualPeakDate != null &&
+            calendarDaysBetween(normalizedManualPeakDate, entry.date) == 0;
         entryMap[entry.date.dateKey] = entry.copyWith(
           stampType: null,
-          peakDayLabel: null,
+          peakDayLabel: isManualPeakDay ? 'P' : null,
         );
         continue;
       }
@@ -555,15 +568,32 @@ class CreightonLogic {
     final result = <Cycle>[];
     for (int index = 0; index < sortedCycles.length; index++) {
       final cycle = sortedCycles[index];
-      final updatedEntries = recalculateCycle(
-        entries: cycleEntriesMap[cycle.id]!.values.toList(),
-        bipCodes: cycle.bipCodes,
-      );
       final updatedEndDate = index < sortedCycles.length - 1
           ? sortedCycles[index + 1].startDate.subtractCalendarDays(1)
           : null;
+      DateTime? effectiveManualPeakDate = cycle.manualPeakDate
+          ?.toNormalizedDate();
+      if (effectiveManualPeakDate != null) {
+        final normalizedStart = cycle.startDate.toNormalizedDate();
+        final isBeforeStart = effectiveManualPeakDate.isBefore(normalizedStart);
+        final isAfterEnd =
+            updatedEndDate != null &&
+            effectiveManualPeakDate.isAfter(updatedEndDate.toNormalizedDate());
+        if (isBeforeStart || isAfterEnd) {
+          effectiveManualPeakDate = null;
+        }
+      }
+      final updatedEntries = recalculateCycle(
+        entries: cycleEntriesMap[cycle.id]!.values.toList(),
+        bipCodes: cycle.bipCodes,
+        manualPeakDate: effectiveManualPeakDate,
+      );
       result.add(
-        cycle.copyWith(endDate: updatedEndDate, dailyEntries: updatedEntries),
+        cycle.copyWith(
+          endDate: updatedEndDate,
+          manualPeakDate: effectiveManualPeakDate,
+          dailyEntries: updatedEntries,
+        ),
       );
     }
     return result;
