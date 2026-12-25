@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 
 import '../../app_config.dart';
+import '../../app_route_manager.dart';
 import '../security/key_manager_service.dart';
 import '../security/key_store_service.dart';
 import '../services.dart';
@@ -326,6 +327,7 @@ class FirebaseDatabaseService extends _FirebaseDatabaseServiceBase
         _lastAuthUid = user?.uid;
         if (user != null) {
           if (previousUid != null && previousUid != user.uid) {
+            AppRouteManager.clearPendingPairingPayload();
             _cachedRole = null;
             _cachedPreferencesByChart.clear();
             clearEncryptionCaches();
@@ -337,6 +339,9 @@ class FirebaseDatabaseService extends _FirebaseDatabaseServiceBase
           }
           _cachedChartId = fetchedChartId;
         } else {
+          if (previousUid != null) {
+            AppRouteManager.clearPendingPairingPayload();
+          }
           _cachedChartId = null;
           _cachedRole = null;
           _cachedPreferencesByChart.clear();

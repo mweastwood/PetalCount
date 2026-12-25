@@ -445,7 +445,7 @@ void main() {
     );
 
     testWidgets(
-      'AuthGate clears AppRouteManager.pendingPairingPayload on external auth drop and account switch',
+      'AuthGate clears AppRouteManager.pendingPairingPayload on external auth drop and account switch without setState-during-build errors',
       (tester) async {
         final authCtrl = StreamController<User?>.broadcast();
         final chartsCtrl =
@@ -473,21 +473,42 @@ void main() {
         );
         authCtrl.add(user1);
         await tester.pump();
+        // Emit chart list so ChartSelectionScreen mounts its ValueListenableBuilder
+        // subscribed to AppRouteManager.pendingPairingPayload!
+        chartsCtrl.add(const []);
+        await tester.pumpAndSettle();
 
-        // Set pending pairing payload while signed in as user_1.
+        // Set pending pairing payload while signed in as user_1 -> banner mounts.
         AppRouteManager.pendingPairingPayload.value = samplePayload;
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('pending_pairing_link_card')),
+          findsOneWidget,
+        );
 
-        // Account switch to user_2 MUST clear pendingPairingPayload!
+        // Account switch to user_2 MUST clear pendingPairingPayload without throwing!
         db.customUser = user2;
         authCtrl.add(user2);
         await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.pump();
+        expect(tester.takeException(), isNull);
         expect(AppRouteManager.pendingPairingPayload.value, isNull);
 
-        // Re-set payload, then simulate external auth drop (null) -> MUST clear!
+        // Mount ChartSelectionScreen for user_2, re-set payload, then drop auth -> MUST clear without throwing!
+        chartsCtrl.add(const []);
+        await tester.pumpAndSettle();
         AppRouteManager.pendingPairingPayload.value = samplePayload;
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('pending_pairing_link_card')),
+          findsOneWidget,
+        );
+
         db.customUser = null;
         authCtrl.add(null);
-        await tester.pump();
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
         expect(AppRouteManager.pendingPairingPayload.value, isNull);
       },
     );

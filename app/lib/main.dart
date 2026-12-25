@@ -103,8 +103,18 @@ class _AuthGateState extends State<AuthGate> {
 
   KeyManagerService get _keyManager => widget.keyManager ?? Services.keyManager;
 
+  void _scheduleClearPendingPairingPayload() {
+    final stale = AppRouteManager.pendingPairingPayload.value;
+    if (stale == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (identical(AppRouteManager.pendingPairingPayload.value, stale)) {
+        AppRouteManager.clearPendingPairingPayload();
+      }
+    });
+  }
+
   void _clearCloudKeysOnAuthDrop({bool lockKeyManager = true}) {
-    AppRouteManager.clearPendingPairingPayload();
+    _scheduleClearPendingPairingPayload();
     if (Services.db is FirebaseDatabaseService) {
       (Services.db as FirebaseDatabaseService).clearEncryptionCaches();
     }
@@ -164,7 +174,7 @@ class _AuthGateState extends State<AuthGate> {
             _lastSignedInUid != null && _lastSignedInUid != user.uid;
         _lastSignedInUid = user.uid;
         if (switchedAccount) {
-          AppRouteManager.clearPendingPairingPayload();
+          _scheduleClearPendingPairingPayload();
         }
 
         if (keyManager.isEnforced) {

@@ -1050,6 +1050,7 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase, _FirebaseCryptoOps {
       //    under a CAS transaction, commit subcollection batches, and finalize
       //    via a second CAS transaction so concurrent rotations/leaves cannot
       //    interleave or clobber state.
+      var finalized = true;
       if (subcollectionMutations.length + 1 <= 450) {
         await _db.runTransaction((transaction) async {
           final latestSnap = await transaction.get(chartRef);
@@ -1182,14 +1183,14 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase, _FirebaseCryptoOps {
         ];
         await _commitBatchedWrites(subcollectionOps);
 
-        await _db.runTransaction((transaction) async {
+        finalized = await _db.runTransaction<bool>((transaction) async {
           final latestSnap = await transaction.get(chartRef);
-          if (!latestSnap.exists || latestSnap.data() == null) return;
+          if (!latestSnap.exists || latestSnap.data() == null) return false;
           final latestData = latestSnap.data()!;
           final latestKeyId = (latestData['keyId'] as String?)?.trim() ?? '';
           if (latestKeyId != newKeyId) {
             // Another rotation already superseded this one; do not clobber it.
-            return;
+            return false;
           }
           final latestUserIds = List<String>.from(
             latestData['userIds'] ?? const [],
@@ -1202,10 +1203,11 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase, _FirebaseCryptoOps {
             'keyRotationPending': collaboratorLeftConcurrently,
             'rotationPreviousKeys': null,
           });
+          return true;
         });
       }
 
-      if (_canCacheForUser(user.uid, generation)) {
+      if (finalized && _canCacheForUser(user.uid, generation)) {
         _cachedChartKeys[chartId] = newStoredKey;
         _cachedChartEncryptionVersions[chartId] =
             EncryptedEnvelope.currentVersion;
@@ -1220,6 +1222,8 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase, _FirebaseCryptoOps {
           generation: generation,
           uid: user.uid,
         );
+      } else if (!finalized) {
+        _evictChartKeyOnly(chartId);
       }
     });
   }
