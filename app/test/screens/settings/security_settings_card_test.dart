@@ -4,21 +4,52 @@ import 'package:petal_count/logic/logic.dart';
 import 'package:petal_count/screens/settings/security_settings_card.dart';
 
 class _FakeAppLockService implements AppLockService {
-  bool supported;
-  final List<bool> authResults;
+  AppLockAvailability availability;
+  final List<AppLockAuthOutcome> outcomes;
   int authenticateCalls = 0;
 
-  _FakeAppLockService({this.supported = true, List<bool>? authResults})
-    : authResults = List<bool>.from(authResults ?? [true]);
+  _FakeAppLockService({
+    this.availability = AppLockAvailability.available,
+    List<AppLockAuthOutcome>? outcomes,
+  }) : outcomes = List<AppLockAuthOutcome>.from(
+         outcomes ?? [AppLockAuthOutcome.authenticated],
+       );
 
   @override
-  Future<bool> isSupported() async => supported;
+  bool get isAuthenticating => false;
+
+  @override
+  Future<AppLockAvailability> checkAvailability() async => availability;
+
+  @override
+  Future<bool> isSupported() async =>
+      availability == AppLockAvailability.available;
+
+  @override
+  Future<AppLockAuthOutcome> authenticateWithOutcome({
+    required String reason,
+  }) async {
+    authenticateCalls++;
+    if (outcomes.isEmpty) return AppLockAuthOutcome.canceledOrFailed;
+    return outcomes.removeAt(0);
+  }
 
   @override
   Future<bool> authenticate({required String reason}) async {
-    authenticateCalls++;
-    if (authResults.isEmpty) return false;
-    return authResults.removeAt(0);
+    return (await authenticateWithOutcome(reason: reason)) ==
+        AppLockAuthOutcome.authenticated;
+  }
+}
+
+class _FailingWriteKeyStore extends InMemoryKeyStoreService {
+  bool throwOnWrite = false;
+
+  @override
+  Future<void> setAppLockEnabled(bool enabled) async {
+    if (throwOnWrite) {
+      throw Exception('Keystore write failed');
+    }
+    return super.setAppLockEnabled(enabled);
   }
 }
 
@@ -28,7 +59,9 @@ void main() {
       WidgetTester tester,
     ) async {
       final keyStore = InMemoryKeyStoreService();
-      final appLock = _FakeAppLockService(supported: false);
+      final appLock = _FakeAppLockService(
+        availability: AppLockAvailability.unavailable,
+      );
 
       await tester.pumpWidget(
         MaterialApp(
@@ -59,8 +92,12 @@ void main() {
     ) async {
       final keyStore = InMemoryKeyStoreService();
       final appLock = _FakeAppLockService(
-        supported: true,
-        authResults: [false, true, false, true],
+        outcomes: [
+          AppLockAuthOutcome.canceledOrFailed,
+          AppLockAuthOutcome.authenticated,
+          AppLockAuthOutcome.canceledOrFailed,
+          AppLockAuthOutcome.authenticated,
+        ],
       );
 
       await tester.pumpWidget(
@@ -101,5 +138,55 @@ void main() {
       expect(tester.widget<SwitchListTile>(switchFinder).value, isFalse);
       expect(appLock.authenticateCalls, 4);
     });
+
+    testWidgets(
+      'recovers from setAppLockEnabled errors and reacts to external keyStore stream updates',
+      (WidgetTester tester) async {
+        final keyStore = _FailingWriteKeyStore()..throwOnWrite = true;
+        final appLock = _FakeAppLockService(
+          outcomes: [
+            AppLockAuthOutcome.authenticated,
+            AppLockAuthOutcome.authenticated,
+          ],
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SecuritySettingsCard(
+                keyStore: keyStore,
+                appLockService: appLock,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final switchFinder = find.byKey(const Key('app_lock_switch'));
+
+        // Keystore write throws -> switch recovers (not stuck disabled) & shows SnackBar
+        await tester.tap(switchFinder);
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('Unable to update App Lock setting'),
+          findsOneWidget,
+        );
+        expect(
+          tester.widget<SwitchListTile>(switchFinder).onChanged,
+          isNotNull,
+        );
+        expect(tester.widget<SwitchListTile>(switchFinder).value, isFalse);
+
+        // Once write succeeds, external clearAll() stream event updates switch back to false
+        keyStore.throwOnWrite = false;
+        await tester.tap(switchFinder);
+        await tester.pumpAndSettle();
+        expect(tester.widget<SwitchListTile>(switchFinder).value, isTrue);
+
+        await keyStore.clearAll();
+        await tester.pumpAndSettle();
+        expect(tester.widget<SwitchListTile>(switchFinder).value, isFalse);
+      },
+    );
   });
 }

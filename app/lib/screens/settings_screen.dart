@@ -119,8 +119,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 OutlinedButton.icon(
                   onPressed: () async {
                     final navigator = Navigator.of(context);
-                    await Services.keyStore.clearCloudKeys();
-                    await Services.db.signOut();
+                    await Services.signOut();
                     if (navigator.canPop()) {
                       navigator.pop();
                     }

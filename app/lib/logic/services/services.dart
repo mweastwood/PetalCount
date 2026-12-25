@@ -1,5 +1,6 @@
 import 'package:core/core.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'database_service.dart';
 import 'notification/notification_service.dart';
@@ -24,16 +25,18 @@ class Services {
   }) async {
     WidgetsFlutterBinding.ensureInitialized();
     try {
-      if (keyStoreService != null) {
-        keyStore = keyStoreService;
-      } else if (Firebase.apps.isNotEmpty) {
-        keyStore = SecureKeyStoreService(logger: logger);
-      } else {
-        keyStore = InMemoryKeyStoreService();
-      }
+      keyStore = keyStoreService ?? SecureKeyStoreService(logger: logger);
       // Pre-warm App Lock preference so AppLockGate knows synchronously before
-      // the first frame whether to show the lock screen on cold start.
+      // the first frame whether to show the lock screen on cold start. Also
+      // probes platform secure storage so headless tests and non-HTTPS web
+      // contexts fall back cleanly to InMemoryKeyStoreService.
       await keyStore.isAppLockEnabled();
+    } on MissingPluginException {
+      keyStore = InMemoryKeyStoreService();
+      logger.debug(
+        'Secure storage plugin unavailable; using InMemoryKeyStoreService.',
+        category: 'security',
+      );
     } catch (e, st) {
       keyStore = InMemoryKeyStoreService();
       logger.error(
@@ -44,12 +47,16 @@ class Services {
       );
     }
 
-    if (appLockService != null) {
-      appLock = appLockService;
-    } else if (Firebase.apps.isNotEmpty) {
-      appLock = LocalAuthAppLockService(logger: logger);
-    } else {
+    try {
+      appLock = appLockService ?? LocalAuthAppLockService(logger: logger);
+    } catch (e, st) {
       appLock = const UnsupportedAppLockService();
+      logger.error(
+        'Exception initializing AppLockService, falling back to UnsupportedAppLockService',
+        category: 'security',
+        error: e,
+        stackTrace: st,
+      );
     }
 
     try {
@@ -97,6 +104,24 @@ class Services {
         error: e,
         stackTrace: st,
       );
+    }
+  }
+
+  /// Centralized sign-out that always attempts to wipe cached cloud encryption
+  /// keys before signing out of [db], guaranteeing sign-out completes even if
+  /// key-store cleanup encounters a platform error.
+  static Future<void> signOut() async {
+    try {
+      await keyStore.clearCloudKeys();
+    } catch (e, st) {
+      logger.error(
+        'Failed to clear cached cloud keys during sign-out',
+        category: 'security',
+        error: e,
+        stackTrace: st,
+      );
+    } finally {
+      await db.signOut();
     }
   }
 }

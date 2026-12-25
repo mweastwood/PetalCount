@@ -5,6 +5,73 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:petal_count/logic/services/security/key_store_service.dart';
 
+class _TrackingSecureStorage extends FlutterSecureStorage {
+  final Map<String, String> _data;
+  bool readAllCalled = false;
+  Object? readError;
+
+  _TrackingSecureStorage([Map<String, String>? initial])
+    : _data = Map<String, String>.from(initial ?? {});
+
+  @override
+  Future<String?> read({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    if (readError != null) throw readError!;
+    return _data[key];
+  }
+
+  @override
+  Future<void> write({
+    required String key,
+    required String? value,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    if (value == null) {
+      _data.remove(key);
+    } else {
+      _data[key] = value;
+    }
+  }
+
+  @override
+  Future<void> delete({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    _data.remove(key);
+  }
+
+  @override
+  Future<Map<String, String>> readAll({
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    readAllCalled = true;
+    return Map<String, String>.from(_data);
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -17,6 +84,10 @@ void main() {
 
       setUp(() {
         store = createStore();
+      });
+
+      tearDown(() {
+        store.dispose();
       });
 
       test(
@@ -126,7 +197,19 @@ void main() {
         final validKey = await PetalCrypto.generateRandomKey();
         final shortKey = SecretKey(Uint8List(16));
 
-        for (final badId in ['', '   ', 'a/b', 'a:b', 'a\x00b']) {
+        for (final badId in [
+          '',
+          '   ',
+          ' uid-1',
+          'uid-1 ',
+          'uid\n1',
+          'uid\t1',
+          '.',
+          '..',
+          'a/b',
+          'a:b',
+          'a\x00b',
+        ]) {
           await expectLater(
             () => store.saveUserMasterKey(userId: badId, key: validKey),
             throwsArgumentError,
@@ -169,9 +252,9 @@ void main() {
     return SecureKeyStoreService();
   });
 
-  group('SecureKeyStoreService corruption & isolation safety', () {
+  group('SecureKeyStoreService corruption, isolation & error safety', () {
     test(
-      'returns null on corrupt entries and clearAll preserves unrelated storage keys',
+      'returns null on corrupt/non-map entries and clearAll preserves unrelated storage keys',
       () async {
         FlutterSecureStorage.setMockInitialValues({
           'petalcount.v1.umk.bad_base64': '%%%not-base64%%%',
@@ -179,6 +262,11 @@ void main() {
             Uint8List(8),
           ),
           'petalcount.v1.ck.bad_json': '{not-json',
+          'petalcount.v1.ck.array_json': '[]',
+          'petalcount.v1.ck.number_json': '123',
+          'petalcount.v1.ck.blank_keyid':
+              '{"keyId":"   ","key":"${PetalCrypto.encodeBase64Url(Uint8List(32))}"}',
+          'petalcount.v1.ck.missing_key': '{"keyId":"k1"}',
           'petalcount.v1.ck.short_key':
               '{"keyId":"k1","key":"${PetalCrypto.encodeBase64Url(Uint8List(8))}"}',
           'other_plugin_key': 'keep_me',
@@ -186,14 +274,44 @@ void main() {
 
         const rawStorage = FlutterSecureStorage();
         final store = SecureKeyStoreService(storage: rawStorage);
+        addTearDown(store.dispose);
 
         expect(await store.readUserMasterKey('bad_base64'), isNull);
         expect(await store.readUserMasterKey('short_key'), isNull);
         expect(await store.readChartKey('bad_json'), isNull);
+        expect(await store.readChartKey('array_json'), isNull);
+        expect(await store.readChartKey('number_json'), isNull);
+        expect(await store.readChartKey('blank_keyid'), isNull);
+        expect(await store.readChartKey('missing_key'), isNull);
         expect(await store.readChartKey('short_key'), isNull);
 
         await store.clearAll();
         expect(await rawStorage.read(key: 'other_plugin_key'), 'keep_me');
+      },
+    );
+
+    test(
+      'clearCloudKeys uses cloud key index without calling readAll on local_db_key, and isAppLockEnabled propagates storage errors',
+      () async {
+        final tracking = _TrackingSecureStorage();
+        final store = SecureKeyStoreService(storage: tracking);
+        addTearDown(store.dispose);
+
+        final umk = await PetalCrypto.generateRandomKey();
+        final localKey = await PetalCrypto.generateRandomKey();
+        await store.saveUserMasterKey(userId: 'u1', key: umk);
+        await store.saveLocalDatabaseKey(localKey);
+
+        await store.clearCloudKeys();
+        expect(tracking.readAllCalled, isFalse);
+        expect(await store.readUserMasterKey('u1'), isNull);
+        expect(await store.readLocalDatabaseKey(), isNotNull);
+
+        tracking.readError = UnsupportedError('Insecure web context');
+        await expectLater(
+          () => store.isAppLockEnabled(),
+          throwsUnsupportedError,
+        );
       },
     );
   });

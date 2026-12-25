@@ -69,7 +69,7 @@ void main() {
     });
 
     test(
-      'resolveWebAuthnRpId normalizes custom override and ignores whitespace',
+      'resolveWebAuthnRpId normalizes custom override, allows localhost in dev only, and rejects malformed domains',
       () {
         expect(
           AppConfig.resolveWebAuthnRpId(
@@ -85,6 +85,47 @@ void main() {
           ),
           'petal-count-dev.web.app',
         );
+        expect(
+          AppConfig.resolveWebAuthnRpId(
+            environment: AppEnvironment.dev,
+            override: 'localhost',
+          ),
+          'localhost',
+        );
+        expect(
+          () => AppConfig.resolveWebAuthnRpId(
+            environment: AppEnvironment.prod,
+            override: 'localhost',
+          ),
+          throwsArgumentError,
+        );
+
+        for (final invalid in [
+          'https://petalcount.app',
+          'https://petalcount.app/',
+          'petalcount.app/',
+          'petalcount.app/path',
+          'petalcount.app:443',
+          'petalcount.app?foo=1',
+          'petalcount.app#frag',
+          'petal count.app',
+          '.petalcount.app',
+          'petalcount.app.',
+          '-bad.example.com',
+          'bad-.example.com',
+          '127.0.0.1',
+          '192.168.1.1',
+          'singlelabel',
+        ]) {
+          expect(
+            () => AppConfig.resolveWebAuthnRpId(
+              environment: AppEnvironment.prod,
+              override: invalid,
+            ),
+            throwsArgumentError,
+            reason: 'Expected "$invalid" to be rejected',
+          );
+        }
       },
     );
   });

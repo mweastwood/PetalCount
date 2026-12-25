@@ -25,6 +25,7 @@ class _SecuritySettingsCardState extends State<SecuritySettingsCard> {
   bool _isEnabled = false;
   bool _isLoading = true;
   bool _isUpdating = false;
+  int _loadGeneration = 0;
 
   @override
   void initState() {
@@ -46,9 +47,11 @@ class _SecuritySettingsCardState extends State<SecuritySettingsCard> {
     _keyStore = widget.keyStore ?? Services.keyStore;
     _appLock = widget.appLockService ?? Services.appLock;
     _isEnabled = _keyStore.cachedAppLockEnabled ?? false;
+    _isLoading = true;
 
     _prefSub = _keyStore.appLockEnabledChanges.listen((enabled) {
       if (!mounted) return;
+      _loadGeneration++;
       setState(() => _isEnabled = enabled);
     });
 
@@ -56,44 +59,77 @@ class _SecuritySettingsCardState extends State<SecuritySettingsCard> {
   }
 
   Future<void> _loadState() async {
-    final results = await Future.wait<bool>([
-      _appLock.isSupported(),
-      _keyStore.isAppLockEnabled(),
-    ]);
-    if (!mounted) return;
-    setState(() {
-      _isSupported = results[0];
-      _isEnabled = results[1];
-      _isLoading = false;
-    });
+    final generation = ++_loadGeneration;
+    try {
+      final results = await Future.wait<bool>([
+        _appLock.isSupported(),
+        _keyStore.isAppLockEnabled(),
+      ]);
+      if (!mounted || generation != _loadGeneration) return;
+      setState(() {
+        _isSupported = results[0];
+        _isEnabled = results[1];
+        _isLoading = false;
+      });
+    } catch (e, st) {
+      Services.logger.warning(
+        'Failed to load App Lock settings state',
+        category: 'security',
+        error: e,
+        stackTrace: st,
+      );
+      if (!mounted || generation != _loadGeneration) return;
+      setState(() {
+        _isSupported = false;
+        _isLoading = false;
+      });
+    }
+  }
+
+  void _showStatusSnackBar(String message) {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _onToggleAppLock(bool desiredEnabled) async {
     if (_isUpdating || !_isSupported) return;
     setState(() => _isUpdating = true);
 
-    final reason = desiredEnabled
-        ? 'Confirm your identity to enable App Lock'
-        : 'Confirm your identity to disable App Lock';
-    final authenticated = await _appLock.authenticate(reason: reason);
-    if (!mounted) return;
+    try {
+      final reason = desiredEnabled
+          ? 'Confirm your identity to enable App Lock'
+          : 'Confirm your identity to disable App Lock';
+      final authenticated = await _appLock.authenticate(reason: reason);
+      if (!mounted) return;
 
-    if (!authenticated) {
-      setState(() => _isUpdating = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Authentication failed. App Lock setting unchanged.'),
-        ),
+      if (!authenticated) {
+        _showStatusSnackBar(
+          'Authentication failed. App Lock setting unchanged.',
+        );
+        return;
+      }
+
+      await _keyStore.setAppLockEnabled(desiredEnabled);
+      if (!mounted) return;
+      setState(() => _isEnabled = desiredEnabled);
+    } catch (e, st) {
+      Services.logger.error(
+        'Failed to update App Lock preference',
+        category: 'security',
+        error: e,
+        stackTrace: st,
       );
-      return;
+      if (mounted) {
+        _showStatusSnackBar('Unable to update App Lock setting. Please retry.');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isUpdating = false);
+      }
     }
-
-    await _keyStore.setAppLockEnabled(desiredEnabled);
-    if (!mounted) return;
-    setState(() {
-      _isEnabled = desiredEnabled;
-      _isUpdating = false;
-    });
   }
 
   @override

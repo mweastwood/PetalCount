@@ -54,6 +54,7 @@ dependencies:
   json_annotation: ^4.12.0
   flutter_timezone: ^5.1.1
   material_ui: ^1.11.1
+  # Auto-registers native AES-GCM / HMAC hardware acceleration for core's PetalCrypto.
   cryptography_flutter: ^2.3.4
   flutter_secure_storage: ^11.2.0
   local_auth: ^3.0.4

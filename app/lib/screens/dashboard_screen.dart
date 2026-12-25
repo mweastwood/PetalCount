@@ -412,7 +412,7 @@ class _DashboardScreenState extends State<DashboardScreen>
                   });
             },
             onSignOut: () async {
-              await Services.db.signOut();
+              await Services.signOut();
             },
           ),
           body: GestureDetector(

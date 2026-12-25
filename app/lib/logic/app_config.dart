@@ -23,19 +23,58 @@ class AppConfig {
     override: _webAuthnRpIdOverride,
   );
 
-  /// Resolves the WebAuthn Relying Party ID from an optional build-time
-  /// [override] and active [environment], normalizing case and whitespace.
+  static final RegExp _hostnameLabelRegex = RegExp(
+    r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$',
+  );
+  static final RegExp _allDigitsRegex = RegExp(r'^[0-9]+$');
+
+  /// Resolves and validates the WebAuthn Relying Party ID from an optional
+  /// build-time [override] and active [environment], normalizing case and
+  /// trimming surrounding whitespace.
+  ///
+  /// Throws an [ArgumentError] if a non-empty [override] is not a valid W3C
+  /// WebAuthn RP ID hostname (e.g. contains a scheme, path, port, whitespace,
+  /// or IP literal). `localhost` is permitted only in [AppEnvironment.dev].
   static String resolveWebAuthnRpId({
     required AppEnvironment environment,
     String override = '',
   }) {
     final trimmed = override.trim().toLowerCase();
-    if (trimmed.isNotEmpty) {
-      return trimmed;
+    if (trimmed.isEmpty) {
+      return switch (environment) {
+        AppEnvironment.prod => 'petal-count-prod.web.app',
+        AppEnvironment.dev => 'petal-count-dev.web.app',
+      };
     }
-    return switch (environment) {
-      AppEnvironment.prod => 'petal-count-prod.web.app',
-      AppEnvironment.dev => 'petal-count-dev.web.app',
-    };
+
+    if (!_isValidWebAuthnRpId(trimmed, environment: environment)) {
+      throw ArgumentError.value(
+        override,
+        'WEBAUTHN_RP_ID',
+        'Must be a bare domain name without scheme, path, port, or spaces '
+            '(e.g. "petalcount.app").',
+      );
+    }
+    return trimmed;
+  }
+
+  static bool _isValidWebAuthnRpId(
+    String value, {
+    required AppEnvironment environment,
+  }) {
+    if (value.isEmpty || value.length > 253) return false;
+    if (value == 'localhost') {
+      return environment == AppEnvironment.dev;
+    }
+    if (value.startsWith('.') || value.endsWith('.')) return false;
+
+    final labels = value.split('.');
+    if (labels.length < 2) return false;
+    for (final label in labels) {
+      if (!_hostnameLabelRegex.hasMatch(label)) return false;
+    }
+    // Reject IPv4 literals (all-numeric TLD is also disallowed by RFC 1123/ICANN).
+    if (_allDigitsRegex.hasMatch(labels.last)) return false;
+    return true;
   }
 }

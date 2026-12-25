@@ -3,18 +3,57 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:local_auth/local_auth.dart';
 
+/// Capability status returned by [AppLockService.checkAvailability].
+enum AppLockAvailability {
+  /// Device has biometrics or OS screen-lock credentials configured.
+  available,
+
+  /// Device/platform genuinely lacks local authentication or OS credentials.
+  unavailable,
+
+  /// Capability check failed transiently; callers must fail closed.
+  error,
+}
+
+/// Outcome returned by [AppLockService.authenticateWithOutcome].
+enum AppLockAuthOutcome {
+  /// User successfully verified via biometrics or device PIN/passcode.
+  authenticated,
+
+  /// User canceled or failed verification.
+  canceledOrFailed,
+
+  /// Device has no screen-lock credentials/biometrics enrolled anymore.
+  noCredentialsSet,
+
+  /// A transient OS/hardware/lockout error occurred; callers must fail closed.
+  transientError,
+}
+
 /// Abstraction over platform Biometric / Device PIN authentication so
 /// [AppLockGate] and [SecuritySettingsCard] remain fully unit-testable.
 abstract class AppLockService {
-  /// Returns `true` if this device supports biometric or device-credential
-  /// (PIN / pattern / passcode) authentication.
+  /// Returns `true` while an OS authentication sheet initiated through this
+  /// service is currently in flight, allowing [AppLockGate] to ignore
+  /// lifecycle transitions caused by the prompt itself (including Settings
+  /// confirmation prompts).
+  bool get isAuthenticating;
+
+  /// Checks whether this device supports biometric or device-credential
+  /// authentication, distinguishing genuine unavailability from transient
+  /// errors so callers never fail open.
+  Future<AppLockAvailability> checkAvailability();
+
+  /// Convenience wrapper returning `true` only when [checkAvailability]
+  /// reports [AppLockAvailability.available].
   Future<bool> isSupported();
 
-  /// Prompts the user to authenticate using biometrics or device credentials.
-  ///
-  /// Returns `true` only when authentication succeeds. Returns `false` if the
-  /// user cancels, authentication fails, or the platform does not support local
-  /// authentication.
+  /// Prompts the user to authenticate using biometrics or device credentials
+  /// and returns a typed [AppLockAuthOutcome].
+  Future<AppLockAuthOutcome> authenticateWithOutcome({required String reason});
+
+  /// Convenience wrapper returning `true` only when [authenticateWithOutcome]
+  /// succeeds with [AppLockAuthOutcome.authenticated].
   Future<bool> authenticate({required String reason});
 }
 
@@ -23,6 +62,7 @@ class LocalAuthAppLockService implements AppLockService {
   final LocalAuthentication _localAuth;
   final AppLogger? logger;
   final bool _isWebOverride;
+  bool _isAuthenticating = false;
 
   LocalAuthAppLockService({
     LocalAuthentication? localAuth,
@@ -32,58 +72,99 @@ class LocalAuthAppLockService implements AppLockService {
        _isWebOverride = isWebOverride ?? kIsWeb;
 
   @override
-  Future<bool> isSupported() async {
-    if (_isWebOverride) return false;
+  bool get isAuthenticating => _isAuthenticating;
+
+  @override
+  Future<AppLockAvailability> checkAvailability() async {
+    if (_isWebOverride) return AppLockAvailability.unavailable;
     try {
-      final deviceSupported = await _localAuth.isDeviceSupported();
-      if (deviceSupported) return true;
-      return await _localAuth.canCheckBiometrics;
+      // Rely solely on `isDeviceSupported()` — it accurately checks whether
+      // device credentials (PIN/passcode) or biometrics are actually usable,
+      // unlike `canCheckBiometrics` which on Android returns true for un-enrolled
+      // hardware sensors.
+      final supported = await _localAuth.isDeviceSupported();
+      return supported
+          ? AppLockAvailability.available
+          : AppLockAvailability.unavailable;
     } on LocalAuthException catch (e) {
       logger?.warning(
         'Local auth capability check failed',
         category: 'security',
         metadata: {'code': e.code.name},
       );
-      return false;
+      if (e.code == LocalAuthExceptionCode.noCredentialsSet ||
+          e.code == LocalAuthExceptionCode.noBiometricsEnrolled ||
+          e.code == LocalAuthExceptionCode.noBiometricHardware) {
+        return AppLockAvailability.unavailable;
+      }
+      return AppLockAvailability.error;
     } on PlatformException catch (e) {
       logger?.warning(
         'Platform exception checking local auth capability',
         category: 'security',
         metadata: {'code': e.code},
       );
-      return false;
+      return AppLockAvailability.error;
     } on MissingPluginException {
-      return false;
+      return AppLockAvailability.unavailable;
     }
   }
 
   @override
-  Future<bool> authenticate({required String reason}) async {
-    if (_isWebOverride || reason.trim().isEmpty) return false;
+  Future<bool> isSupported() async {
+    return (await checkAvailability()) == AppLockAvailability.available;
+  }
+
+  @override
+  Future<AppLockAuthOutcome> authenticateWithOutcome({
+    required String reason,
+  }) async {
+    if (_isWebOverride || reason.trim().isEmpty) {
+      return AppLockAuthOutcome.canceledOrFailed;
+    }
+    _isAuthenticating = true;
     try {
-      return await _localAuth.authenticate(
+      final success = await _localAuth.authenticate(
         localizedReason: reason,
         biometricOnly: false,
         sensitiveTransaction: true,
         persistAcrossBackgrounding: true,
       );
+      return success
+          ? AppLockAuthOutcome.authenticated
+          : AppLockAuthOutcome.canceledOrFailed;
     } on LocalAuthException catch (e) {
       logger?.info(
         'Local authentication did not succeed',
         category: 'security',
         metadata: {'code': e.code.name},
       );
-      return false;
+      if (e.code == LocalAuthExceptionCode.noCredentialsSet) {
+        return AppLockAuthOutcome.noCredentialsSet;
+      }
+      if (e.code == LocalAuthExceptionCode.userCanceled ||
+          e.code == LocalAuthExceptionCode.systemCanceled) {
+        return AppLockAuthOutcome.canceledOrFailed;
+      }
+      return AppLockAuthOutcome.transientError;
     } on PlatformException catch (e) {
       logger?.warning(
         'Platform exception during local authentication',
         category: 'security',
         metadata: {'code': e.code},
       );
-      return false;
+      return AppLockAuthOutcome.transientError;
     } on MissingPluginException {
-      return false;
+      return AppLockAuthOutcome.noCredentialsSet;
+    } finally {
+      _isAuthenticating = false;
     }
+  }
+
+  @override
+  Future<bool> authenticate({required String reason}) async {
+    return (await authenticateWithOutcome(reason: reason)) ==
+        AppLockAuthOutcome.authenticated;
   }
 }
 
@@ -93,7 +174,19 @@ class UnsupportedAppLockService implements AppLockService {
   const UnsupportedAppLockService();
 
   @override
+  bool get isAuthenticating => false;
+
+  @override
+  Future<AppLockAvailability> checkAvailability() async =>
+      AppLockAvailability.unavailable;
+
+  @override
   Future<bool> isSupported() async => false;
+
+  @override
+  Future<AppLockAuthOutcome> authenticateWithOutcome({
+    required String reason,
+  }) async => AppLockAuthOutcome.noCredentialsSet;
 
   @override
   Future<bool> authenticate({required String reason}) async => false;

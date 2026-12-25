@@ -78,17 +78,26 @@ abstract class KeyStoreService {
 
   /// Deletes all keys and security preferences stored by this service.
   Future<void> clearAll();
+
+  /// Releases internal stream resources when this instance is no longer needed.
+  void dispose();
 }
 
+final RegExp _controlOrWhitespaceRegex = RegExp(r'[\s\x00-\x1F\x7F]');
+
 void _validateStorageIdentifier(String value, String name) {
-  if (value.trim().isEmpty ||
+  if (value.isEmpty ||
+      value != value.trim() ||
+      value == '.' ||
+      value == '..' ||
       value.contains('/') ||
       value.contains(':') ||
-      value.contains('\x00')) {
+      _controlOrWhitespaceRegex.hasMatch(value)) {
     throw ArgumentError.value(
       value,
       name,
-      '$name must be non-empty and must not contain "/", ":", or NUL.',
+      '$name must be non-empty without whitespace, control chars, "/", ":", '
+      'or dot-segments.',
     );
   }
 }
@@ -105,22 +114,33 @@ Future<Uint8List> _extractValidatedKeyBytes(SecretKey key) async {
   return Uint8List.fromList(bytes);
 }
 
+void _zeroBytes(Uint8List bytes) {
+  bytes.fillRange(0, bytes.length, 0);
+}
+
 /// Hardware-backed [KeyStoreService] built on `flutter_secure_storage`.
 ///
-/// - **Android**: AES-256-GCM encrypted storage wrapped by Android Keystore.
-/// - **iOS / macOS**: Keychain with `first_unlock_this_device` and
+/// - **Android**: AES-256-GCM encrypted storage wrapped by Android Keystore
+///   with `resetOnError: false` so transient Keystore errors never silently
+///   wipe `local_db_key` or `app_lock_enabled`.
+/// - **iOS**: Keychain with `first_unlock_this_device` and
 ///   `synchronizable: false` (never backed up to iCloud/iTunes, readable by
 ///   background notification handlers after first device unlock).
+/// - **macOS**: Keychain with `first_unlock_this_device`,
+///   `synchronizable: false`, and `usesDataProtectionKeychain: false` so local
+///   and ad-hoc builds operate without `-34018` missing-entitlement failures.
 /// - **Web**: `sessionStorage`-backed storage so keys clear automatically when
-///   the browser tab closes.
+///   the browser tab closes (note: tab-scoped, not XSS-proof).
 class SecureKeyStoreService implements KeyStoreService {
+  static const String _namespacePrefix = 'petalcount.v1.';
   static const String _umkPrefix = 'petalcount.v1.umk.';
   static const String _chartKeyPrefix = 'petalcount.v1.ck.';
+  static const String _cloudKeyIndexName = 'petalcount.v1.cloud_key_index';
   static const String _localDbKeyName = 'petalcount.v1.local_db_key';
   static const String _appLockEnabledKey = 'petalcount.v1.app_lock_enabled';
 
   static const FlutterSecureStorage _defaultStorage = FlutterSecureStorage(
-    aOptions: AndroidOptions(resetOnError: true),
+    aOptions: AndroidOptions(resetOnError: false, migrateWithBackup: true),
     iOptions: IOSOptions(
       accessibility: KeychainAccessibility.first_unlock_this_device,
       synchronizable: false,
@@ -128,6 +148,7 @@ class SecureKeyStoreService implements KeyStoreService {
     mOptions: MacOsOptions(
       accessibility: KeychainAccessibility.first_unlock_this_device,
       synchronizable: false,
+      usesDataProtectionKeychain: false,
     ),
     webOptions: WebOptions(
       dbName: 'PetalCountKeyStore',
@@ -141,6 +162,7 @@ class SecureKeyStoreService implements KeyStoreService {
   final StreamController<bool> _appLockController =
       StreamController<bool>.broadcast();
   bool? _cachedAppLockEnabled;
+  int _appLockWriteGeneration = 0;
 
   SecureKeyStoreService({FlutterSecureStorage? storage, this.logger})
     : _storage = storage ?? _defaultStorage;
@@ -157,11 +179,17 @@ class SecureKeyStoreService implements KeyStoreService {
     required SecretKey key,
   }) async {
     _validateStorageIdentifier(userId, 'userId');
+    final storageKey = '$_umkPrefix$userId';
     final bytes = await _extractValidatedKeyBytes(key);
-    await _storage.write(
-      key: '$_umkPrefix$userId',
-      value: PetalCrypto.encodeBase64Url(bytes),
-    );
+    try {
+      await _storage.write(
+        key: storageKey,
+        value: PetalCrypto.encodeBase64Url(bytes),
+      );
+      await _trackCloudKey(storageKey);
+    } finally {
+      _zeroBytes(bytes);
+    }
   }
 
   @override
@@ -173,7 +201,9 @@ class SecureKeyStoreService implements KeyStoreService {
   @override
   Future<void> deleteUserMasterKey(String userId) async {
     _validateStorageIdentifier(userId, 'userId');
-    await _storage.delete(key: '$_umkPrefix$userId');
+    final storageKey = '$_umkPrefix$userId';
+    await _storage.delete(key: storageKey);
+    await _untrackCloudKey(storageKey);
   }
 
   @override
@@ -184,12 +214,18 @@ class SecureKeyStoreService implements KeyStoreService {
   }) async {
     _validateStorageIdentifier(chartId, 'chartId');
     _validateStorageIdentifier(keyId, 'keyId');
+    final storageKey = '$_chartKeyPrefix$chartId';
     final bytes = await _extractValidatedKeyBytes(key);
-    final payload = jsonEncode({
-      'keyId': keyId,
-      'key': PetalCrypto.encodeBase64Url(bytes),
-    });
-    await _storage.write(key: '$_chartKeyPrefix$chartId', value: payload);
+    try {
+      final payload = jsonEncode({
+        'keyId': keyId,
+        'key': PetalCrypto.encodeBase64Url(bytes),
+      });
+      await _storage.write(key: storageKey, value: payload);
+      await _trackCloudKey(storageKey);
+    } finally {
+      _zeroBytes(bytes);
+    }
   }
 
   @override
@@ -211,6 +247,7 @@ class SecureKeyStoreService implements KeyStoreService {
       }
       final keyBytes = PetalCrypto.decodeBase64Url(encodedKey);
       if (keyBytes.length != PetalCrypto.keyLengthBytes) {
+        _zeroBytes(keyBytes);
         return null;
       }
       return StoredChartKey(keyId: keyId, key: SecretKey(keyBytes));
@@ -226,16 +263,22 @@ class SecureKeyStoreService implements KeyStoreService {
   @override
   Future<void> deleteChartKey(String chartId) async {
     _validateStorageIdentifier(chartId, 'chartId');
-    await _storage.delete(key: '$_chartKeyPrefix$chartId');
+    final storageKey = '$_chartKeyPrefix$chartId';
+    await _storage.delete(key: storageKey);
+    await _untrackCloudKey(storageKey);
   }
 
   @override
   Future<void> saveLocalDatabaseKey(SecretKey key) async {
     final bytes = await _extractValidatedKeyBytes(key);
-    await _storage.write(
-      key: _localDbKeyName,
-      value: PetalCrypto.encodeBase64Url(bytes),
-    );
+    try {
+      await _storage.write(
+        key: _localDbKeyName,
+        value: PetalCrypto.encodeBase64Url(bytes),
+      );
+    } finally {
+      _zeroBytes(bytes);
+    }
   }
 
   @override
@@ -250,23 +293,19 @@ class SecureKeyStoreService implements KeyStoreService {
 
   @override
   Future<bool> isAppLockEnabled() async {
-    try {
-      final raw = await _storage.read(key: _appLockEnabledKey);
-      final enabled = raw == 'true';
+    final generationAtStart = _appLockWriteGeneration;
+    final raw = await _storage.read(key: _appLockEnabledKey);
+    final enabled = raw == 'true';
+    if (generationAtStart == _appLockWriteGeneration) {
       _cachedAppLockEnabled = enabled;
       return enabled;
-    } catch (_) {
-      logger?.warning(
-        'Failed to read App Lock preference; defaulting to disabled',
-        category: 'security',
-      );
-      _cachedAppLockEnabled ??= false;
-      return _cachedAppLockEnabled!;
     }
+    return _cachedAppLockEnabled ?? enabled;
   }
 
   @override
   Future<void> setAppLockEnabled(bool enabled) async {
+    _appLockWriteGeneration++;
     await _storage.write(
       key: _appLockEnabledKey,
       value: enabled ? 'true' : 'false',
@@ -279,30 +318,87 @@ class SecureKeyStoreService implements KeyStoreService {
 
   @override
   Future<void> clearCloudKeys() async {
-    final all = await _storage.readAll();
-    final keysToDelete = all.keys
-        .where(
-          (key) =>
-              key.startsWith(_umkPrefix) || key.startsWith(_chartKeyPrefix),
-        )
-        .toList();
-    for (final key in keysToDelete) {
-      await _storage.delete(key: key);
+    // Delete tracked cloud keys via the dedicated non-secret index so
+    // `local_db_key` is never decrypted into Dart heap memory on sign-out.
+    final tracked = await _readCloudKeyIndex();
+    for (final key in tracked) {
+      if (key.startsWith(_umkPrefix) || key.startsWith(_chartKeyPrefix)) {
+        await _storage.delete(key: key);
+      }
     }
+    await _storage.delete(key: _cloudKeyIndexName);
   }
 
   @override
   Future<void> clearAll() async {
-    final all = await _storage.readAll();
-    final keysToDelete = all.keys
-        .where((key) => key.startsWith('petalcount.v1.'))
-        .toList();
-    for (final key in keysToDelete) {
-      await _storage.delete(key: key);
+    _appLockWriteGeneration++;
+    await clearCloudKeys();
+    await _storage.delete(key: _localDbKeyName);
+    await _storage.delete(key: _appLockEnabledKey);
+
+    // Best-effort cleanup of any legacy/untracked entries in our namespace
+    // without touching keys owned by other plugins.
+    try {
+      final all = await _storage.readAll();
+      final keysToDelete = all.keys
+          .where((key) => key.startsWith(_namespacePrefix))
+          .toList();
+      for (final key in keysToDelete) {
+        await _storage.delete(key: key);
+      }
+    } catch (_) {
+      logger?.warning(
+        'Secondary namespace sweep failed during clearAll',
+        category: 'security',
+      );
     }
+
     _cachedAppLockEnabled = false;
     if (!_appLockController.isClosed) {
       _appLockController.add(false);
+    }
+  }
+
+  @override
+  void dispose() {
+    if (!_appLockController.isClosed) {
+      _appLockController.close();
+    }
+  }
+
+  Future<Set<String>> _readCloudKeyIndex() async {
+    final raw = await _storage.read(key: _cloudKeyIndexName);
+    if (raw == null || raw.isEmpty) return <String>{};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return <String>{};
+      return decoded.whereType<String>().toSet();
+    } catch (_) {
+      return <String>{};
+    }
+  }
+
+  Future<void> _trackCloudKey(String storageKey) async {
+    final index = await _readCloudKeyIndex();
+    if (index.add(storageKey)) {
+      await _storage.write(
+        key: _cloudKeyIndexName,
+        value: jsonEncode(index.toList()),
+      );
+    }
+  }
+
+  Future<void> _untrackCloudKey(String storageKey) async {
+    final index = await _readCloudKeyIndex();
+    if (index.remove(storageKey)) {
+      if (index.isEmpty) {
+        await _storage.delete(key: _cloudKeyIndexName);
+      } else {
+        await _storage.write(
+          key: _cloudKeyIndexName,
+          value: jsonEncode(index.toList()),
+        );
+      }
     }
   }
 
@@ -313,6 +409,7 @@ class SecureKeyStoreService implements KeyStoreService {
     try {
       final bytes = PetalCrypto.decodeBase64Url(raw);
       if (bytes.length != PetalCrypto.keyLengthBytes) {
+        _zeroBytes(bytes);
         return null;
       }
       return SecretKey(bytes);
@@ -351,7 +448,9 @@ class InMemoryKeyStoreService implements KeyStoreService {
     required SecretKey key,
   }) async {
     _validateStorageIdentifier(userId, 'userId');
+    final previous = _userMasterKeys[userId];
     _userMasterKeys[userId] = await _extractValidatedKeyBytes(key);
+    if (previous != null) _zeroBytes(previous);
   }
 
   @override
@@ -364,7 +463,8 @@ class InMemoryKeyStoreService implements KeyStoreService {
   @override
   Future<void> deleteUserMasterKey(String userId) async {
     _validateStorageIdentifier(userId, 'userId');
-    _userMasterKeys.remove(userId);
+    final removed = _userMasterKeys.remove(userId);
+    if (removed != null) _zeroBytes(removed);
   }
 
   @override
@@ -375,8 +475,10 @@ class InMemoryKeyStoreService implements KeyStoreService {
   }) async {
     _validateStorageIdentifier(chartId, 'chartId');
     _validateStorageIdentifier(keyId, 'keyId');
+    final previous = _chartKeys[chartId];
     final bytes = await _extractValidatedKeyBytes(key);
     _chartKeys[chartId] = (keyId: keyId, bytes: bytes);
+    if (previous != null) _zeroBytes(previous.bytes);
   }
 
   @override
@@ -393,12 +495,15 @@ class InMemoryKeyStoreService implements KeyStoreService {
   @override
   Future<void> deleteChartKey(String chartId) async {
     _validateStorageIdentifier(chartId, 'chartId');
-    _chartKeys.remove(chartId);
+    final removed = _chartKeys.remove(chartId);
+    if (removed != null) _zeroBytes(removed.bytes);
   }
 
   @override
   Future<void> saveLocalDatabaseKey(SecretKey key) async {
+    final previous = _localDatabaseKey;
     _localDatabaseKey = await _extractValidatedKeyBytes(key);
+    if (previous != null) _zeroBytes(previous);
   }
 
   @override
@@ -409,7 +514,9 @@ class InMemoryKeyStoreService implements KeyStoreService {
 
   @override
   Future<void> deleteLocalDatabaseKey() async {
+    final previous = _localDatabaseKey;
     _localDatabaseKey = null;
+    if (previous != null) _zeroBytes(previous);
   }
 
   @override
@@ -425,18 +532,30 @@ class InMemoryKeyStoreService implements KeyStoreService {
 
   @override
   Future<void> clearCloudKeys() async {
+    for (final bytes in _userMasterKeys.values) {
+      _zeroBytes(bytes);
+    }
     _userMasterKeys.clear();
+    for (final entry in _chartKeys.values) {
+      _zeroBytes(entry.bytes);
+    }
     _chartKeys.clear();
   }
 
   @override
   Future<void> clearAll() async {
-    _userMasterKeys.clear();
-    _chartKeys.clear();
-    _localDatabaseKey = null;
+    await clearCloudKeys();
+    await deleteLocalDatabaseKey();
     _appLockEnabled = false;
     if (!_appLockController.isClosed) {
       _appLockController.add(false);
+    }
+  }
+
+  @override
+  void dispose() {
+    if (!_appLockController.isClosed) {
+      _appLockController.close();
     }
   }
 }
