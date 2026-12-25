@@ -14,6 +14,14 @@ export 'src/logic/cycle_coordinator.dart';
 export 'src/logic/cycle_notification_formatter.dart';
 export 'src/logic/supplement_forecast.dart';
 
+// Crypto & E2EE Codecs
+export 'package:cryptography/cryptography.dart' show SecretKey;
+export 'src/crypto/backup_archive_codec.dart';
+export 'src/crypto/encrypted_envelope.dart';
+export 'src/crypto/pairing_payload_codec.dart';
+export 'src/crypto/petal_crypto.dart';
+export 'src/crypto/recovery_key_codec.dart';
+
 // Utilities
 export 'src/utils/app_logger.dart';
 export 'src/utils/date_utils.dart';

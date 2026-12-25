@@ -381,5 +381,36 @@ void main() {
         );
       },
     );
+
+    test(
+      'always redacts cryptographic key wraps and ciphertext fields even when sanitizePii is false',
+      () {
+        final sanitized =
+            exporter.sanitizeForJson({
+                  'id': 'chart_e2ee',
+                  'encryptionVersion': 1,
+                  'wrappedKeys': {'u1': 'secret_wrap'},
+                  'umkPasskeyWrap': {'ciphertext': 'abc'},
+                  'umkRecoveryWrap': {'ciphertext': 'def'},
+                  'ciphertext': 'raw_cipher',
+                  'metadataCiphertext': 'meta_cipher',
+                  'nonce': 'random_nonce',
+                  'prfSalt': 'salt_value',
+                  'recoveryKey': 'AAAA-BBBB',
+                }, sanitizePii: false)
+                as Map<String, dynamic>;
+
+        expect(sanitized['id'], 'chart_e2ee');
+        expect(sanitized['encryptionVersion'], 1);
+        expect(sanitized['wrappedKeys'], '<redacted>');
+        expect(sanitized['umkPasskeyWrap'], '<redacted>');
+        expect(sanitized['umkRecoveryWrap'], '<redacted>');
+        expect(sanitized['ciphertext'], '<redacted>');
+        expect(sanitized['metadataCiphertext'], '<redacted>');
+        expect(sanitized['nonce'], '<redacted>');
+        expect(sanitized['prfSalt'], '<redacted>');
+        expect(sanitized['recoveryKey'], '<redacted>');
+      },
+    );
   });
 }

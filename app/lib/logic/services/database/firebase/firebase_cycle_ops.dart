@@ -256,11 +256,7 @@ mixin _FirebaseCycleOps on _FirebaseDatabaseServiceBase {
       Services.logger.warning(
         'saveObservation invoked without active user or chart',
         category: 'observation',
-        metadata: {
-          'chartId': chartId,
-          'userId': user?.uid,
-          'date': date.toIso8601String(),
-        },
+        metadata: {'chartId': chartId, 'userId': user?.uid},
       );
       return;
     }
@@ -268,14 +264,7 @@ mixin _FirebaseCycleOps on _FirebaseDatabaseServiceBase {
     Services.logger.info(
       'Attempting to save observation',
       category: 'observation',
-      metadata: {
-        'chartId': chartId,
-        'userId': user.uid,
-        'date': date.toIso8601String(),
-        'sensation': sensation.name,
-        'stretch': stretch.name,
-        'bleeding': bleeding.name,
-      },
+      metadata: {'chartId': chartId, 'userId': user.uid},
     );
 
     try {
@@ -339,8 +328,6 @@ mixin _FirebaseCycleOps on _FirebaseDatabaseServiceBase {
           targetCycleId = latest.id;
         }
       }
-
-      final dateKey = dateString;
 
       final roleContext = await DatabaseHelpers.resolveObservationRole(
         uid: user.uid,
@@ -443,7 +430,6 @@ mixin _FirebaseCycleOps on _FirebaseDatabaseServiceBase {
         metadata: {
           'chartId': chartId,
           'targetCycleId': targetCycleId,
-          'date': dateKey,
           'obsId': createdObservation.id,
         },
       );
@@ -451,12 +437,7 @@ mixin _FirebaseCycleOps on _FirebaseDatabaseServiceBase {
       Services.logger.error(
         'Failed to save observation to Firestore',
         category: 'observation',
-        metadata: {
-          'chartId': chartId,
-          'userId': user.uid,
-          'userEmail': user.email,
-          'targetDate': date.toIso8601String(),
-        },
+        metadata: {'chartId': chartId, 'userId': user.uid},
         error: error,
         stackTrace: stackTrace,
       );

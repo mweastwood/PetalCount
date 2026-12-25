@@ -344,5 +344,68 @@ void main() {
         expect(moveNextBeforePrevPeak.cyclesToUpsert[0].manualPeakDate, isNull);
       },
     );
+
+    test(
+      'supports opaque UUID cycle IDs via cycleIdBuilder and preserveCycleIdentifier',
+      () {
+        final startPlan = CycleCoordinator.planStartNewCycle(
+          existingCycles: const [],
+          startDate: DateTime(2026, 7, 1),
+          basicInfertilePatternCodes: const ['6C'],
+          cycleIdBuilder: (_) => 'uuid-cycle-1',
+        );
+        expect(startPlan.cyclesToUpsert.single.id, 'uuid-cycle-1');
+        expect(startPlan.cycleIdentifiersToDelete, isEmpty);
+
+        // Starting another cycle on the exact same startDate replaces old UUID cleanly
+        final duplicateStartPlan = CycleCoordinator.planStartNewCycle(
+          existingCycles: startPlan.cyclesToUpsert,
+          startDate: DateTime(2026, 7, 1),
+          basicInfertilePatternCodes: const ['8C'],
+          cycleIdBuilder: (_) => 'uuid-cycle-1-replacement',
+        );
+        expect(
+          duplicateStartPlan.cyclesToUpsert.single.id,
+          'uuid-cycle-1-replacement',
+        );
+        expect(duplicateStartPlan.cycleIdentifiersToDelete, ['uuid-cycle-1']);
+
+        // Updating startDate with preserveCycleIdentifier keeps the same UUID
+        final moveStartPlan = CycleCoordinator.planUpdateCycleStartDate(
+          existingCycles: duplicateStartPlan.cyclesToUpsert,
+          cycleIdentifier: 'uuid-cycle-1-replacement',
+          newStartDate: DateTime(2026, 7, 3),
+          preserveCycleIdentifier: true,
+        );
+        expect(
+          moveStartPlan.cyclesToUpsert.single.id,
+          'uuid-cycle-1-replacement',
+        );
+        expect(
+          moveStartPlan.cyclesToUpsert.single.startDate,
+          DateTime(2026, 7, 3),
+        );
+        expect(moveStartPlan.cycleIdentifiersToDelete, isEmpty);
+
+        // Moving startDate onto another cycle's startDate deletes the collided cycle
+        final withSecond = CycleCoordinator.planStartNewCycle(
+          existingCycles: moveStartPlan.cyclesToUpsert,
+          startDate: DateTime(2026, 8, 1),
+          basicInfertilePatternCodes: const ['6C'],
+          cycleIdBuilder: (_) => 'uuid-cycle-2',
+        ).cyclesToUpsert;
+
+        final collidePlan = CycleCoordinator.planUpdateCycleStartDate(
+          existingCycles: withSecond,
+          cycleIdentifier: 'uuid-cycle-2',
+          newStartDate: DateTime(2026, 7, 3),
+          preserveCycleIdentifier: true,
+        );
+        expect(collidePlan.cyclesToUpsert.single.id, 'uuid-cycle-2');
+        expect(collidePlan.cycleIdentifiersToDelete, [
+          'uuid-cycle-1-replacement',
+        ]);
+      },
+    );
   });
 }

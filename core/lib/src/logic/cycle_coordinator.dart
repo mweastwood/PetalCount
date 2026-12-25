@@ -45,13 +45,21 @@ class CycleCoordinator {
 
   /// Plans starting a new cycle on [startDate] and reallocating all existing
   /// daily entries across the updated cycle boundaries.
+  ///
+  /// When [cycleIdBuilder] is provided (e.g. UUIDv4 for encrypted cycles), the
+  /// returned identifier is used instead of the date key; any existing cycle
+  /// sharing the exact same [startDate] is replaced cleanly.
   static CycleMutationPlan planStartNewCycle({
     required List<Cycle> existingCycles,
     required DateTime startDate,
     required List<String> basicInfertilePatternCodes,
+    String Function(DateTime startDate)? cycleIdBuilder,
   }) {
     final normalizedStartDate = startDate.toNormalizedDate();
-    final newCycleIdentifier = normalizedStartDate.dateKey;
+    final startDateKey = normalizedStartDate.dateKey;
+    final newCycleIdentifier = cycleIdBuilder != null
+        ? cycleIdBuilder(normalizedStartDate)
+        : startDateKey;
 
     final newCycle = Cycle(
       id: newCycleIdentifier,
@@ -60,24 +68,42 @@ class CycleCoordinator {
       dailyEntries: const {},
     );
 
-    final combinedCycles = [
-      ...existingCycles.where((cycle) => cycle.id != newCycleIdentifier),
-      newCycle,
-    ];
+    final identifiersToDelete = <String>[];
+    final combinedCycles = <Cycle>[];
+    for (final cycle in existingCycles) {
+      final matchesById = cycle.id == newCycleIdentifier;
+      final matchesByStartDate = cycle.startDate.dateKey == startDateKey;
+      if (matchesById || matchesByStartDate) {
+        if (!matchesById) {
+          identifiersToDelete.add(cycle.id);
+        }
+        continue;
+      }
+      combinedCycles.add(cycle);
+    }
+    combinedCycles.add(newCycle);
 
     final recalculatedCycles = CreightonLogic.reallocateAndRecalculateCycles(
       combinedCycles,
     );
 
-    return CycleMutationPlan(cyclesToUpsert: recalculatedCycles);
+    return CycleMutationPlan(
+      cyclesToUpsert: recalculatedCycles,
+      cycleIdentifiersToDelete: identifiersToDelete,
+    );
   }
 
   /// Plans updating a cycle's start date, removing the old cycle document if
   /// its identifier changed, and reallocating all daily entries across cycles.
+  ///
+  /// When [preserveCycleIdentifier] is `true` (used for opaque UUID cycle IDs
+  /// under E2EE), the cycle keeps its existing [Cycle.id] instead of renaming
+  /// to the new date key.
   static CycleMutationPlan planUpdateCycleStartDate({
     required List<Cycle> existingCycles,
     required String cycleIdentifier,
     required DateTime newStartDate,
+    bool preserveCycleIdentifier = false,
   }) {
     final targetIndex = existingCycles.indexWhere(
       (cycle) => cycle.id == cycleIdentifier,
@@ -88,7 +114,10 @@ class CycleCoordinator {
 
     final existingCycle = existingCycles[targetIndex];
     final normalizedNewStartDate = newStartDate.toNormalizedDate();
-    final newCycleIdentifier = normalizedNewStartDate.dateKey;
+    final newStartDateKey = normalizedNewStartDate.dateKey;
+    final newCycleIdentifier = preserveCycleIdentifier
+        ? existingCycle.id
+        : newStartDateKey;
 
     final updatedCycle = Cycle(
       id: newCycleIdentifier,
@@ -99,22 +128,30 @@ class CycleCoordinator {
       dailyEntries: existingCycle.dailyEntries,
     );
 
+    final identifiersToDelete = <String>[
+      if (cycleIdentifier != newCycleIdentifier) cycleIdentifier,
+    ];
     final updatedCycleList = <Cycle>[];
     for (var index = 0; index < existingCycles.length; index++) {
       if (index == targetIndex) {
         updatedCycleList.add(updatedCycle);
-      } else if (existingCycles[index].id != newCycleIdentifier) {
-        updatedCycleList.add(existingCycles[index]);
+      } else {
+        final other = existingCycles[index];
+        final collidesById = other.id == newCycleIdentifier;
+        final collidesByStartDate = other.startDate.dateKey == newStartDateKey;
+        if (collidesById || collidesByStartDate) {
+          if (!collidesById && !identifiersToDelete.contains(other.id)) {
+            identifiersToDelete.add(other.id);
+          }
+          continue;
+        }
+        updatedCycleList.add(other);
       }
     }
 
     final recalculatedCycles = CreightonLogic.reallocateAndRecalculateCycles(
       updatedCycleList,
     );
-
-    final identifiersToDelete = cycleIdentifier != newCycleIdentifier
-        ? <String>[cycleIdentifier]
-        : const <String>[];
 
     return CycleMutationPlan(
       cyclesToUpsert: recalculatedCycles,

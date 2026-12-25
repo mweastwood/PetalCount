@@ -47,6 +47,19 @@ class AppStateExporter {
     });
   }
 
+  static const Set<String> _redactedSecretKeys = {
+    'wrappedkeys',
+    'umkpasskeywrap',
+    'umkrecoverywrap',
+    'ciphertext',
+    'metadataciphertext',
+    'nonce',
+    'prfsalt',
+    'chartkey',
+    'masterkey',
+    'recoverykey',
+  };
+
   Map<String, dynamic> _sanitizeMap(
     Map<dynamic, dynamic> map, {
     required bool sanitizePii,
@@ -54,9 +67,15 @@ class AppStateExporter {
     final sanitizedMap = <String, dynamic>{};
     map.forEach((k, v) {
       final keyStr = k.toString();
+      final lowerKey = keyStr.toLowerCase();
+
+      if (_redactedSecretKeys.contains(lowerKey)) {
+        sanitizedMap[keyStr] = '<redacted>';
+        return;
+      }
+
       final isEmailKey =
-          sanitizePii &&
-          (keyStr.toLowerCase().contains('email') || keyStr == 'emails');
+          sanitizePii && (lowerKey.contains('email') || lowerKey == 'emails');
 
       if (isEmailKey) {
         if (v is String) {
