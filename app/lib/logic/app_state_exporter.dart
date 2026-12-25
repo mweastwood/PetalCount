@@ -38,13 +38,93 @@ class AppStateExporter {
     return '${name[0]}***${name[name.length - 1]}@$domain';
   }
 
+  static final RegExp _pairingTokenRegex = RegExp(r'petalpair1:[A-Za-z0-9_-]+');
+  static final RegExp _pairFragmentRegex = RegExp(r'#pair=[^&\s"\x27]+');
+  static final RegExp _recoveryKeyRegex = RegExp(
+    r'\b[A-HJ-NP-Z2-9]{4}(?:[-\s][A-HJ-NP-Z2-9]{4}){13}\b',
+    caseSensitive: false,
+  );
+
+  /// Scrubs out-of-band pairing tokens and recovery keys from arbitrary strings.
+  static String scrubSecrets(String text) {
+    return text
+        .replaceAll(_pairingTokenRegex, '<redacted-pairing-token>')
+        .replaceAll(_pairFragmentRegex, '#pair=<redacted-pairing-token>')
+        .replaceAll(_recoveryKeyRegex, '<redacted-recovery-key>');
+  }
+
   static String maskPii(String text) {
     final emailRegex = RegExp(
       r'[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}',
     );
-    return text.replaceAllMapped(emailRegex, (match) {
+    final emailsMasked = text.replaceAllMapped(emailRegex, (match) {
       return maskEmail(match.group(0)!);
     });
+    return scrubSecrets(emailsMasked);
+  }
+
+  static const Set<String> _redactedSecretKeys = {
+    'wrappedkeys',
+    'umkpasskeywrap',
+    'umkrecoverywrap',
+    'ciphertext',
+    'metadataciphertext',
+    'nonce',
+    'prfsalt',
+    'prfsecret',
+    'salt',
+    'chartkey',
+    'chartkeybytes',
+    'masterkey',
+    'recoverykey',
+    'secretkey',
+    'passphrase',
+    'password',
+    'fcmtokens',
+    'fcmtoken',
+  };
+
+  static bool _isRedactedSecretKey(String key) {
+    final normalized = key.toLowerCase().replaceAll(RegExp(r'[_-]'), '');
+    return _redactedSecretKeys.contains(normalized);
+  }
+
+  static Map<String, dynamic> _summarizeFirestoreCollection(
+    List<Map<String, dynamic>> docs,
+  ) {
+    int encryptedCount = 0;
+    for (final data in docs) {
+      if (EncryptedEnvelope.isEncryptedDocument(data)) {
+        encryptedCount++;
+      }
+    }
+    return {
+      'redacted': true,
+      'count': docs.length,
+      'encryptedCount': encryptedCount,
+      'legacyPlaintextCount': docs.length - encryptedCount,
+    };
+  }
+
+  dynamic _redactSecrets(dynamic value) {
+    if (value == null) return null;
+    if (value is String) return scrubSecrets(value);
+    if (value is Map) {
+      final redacted = <String, dynamic>{};
+      value.forEach((k, v) {
+        final keyStr = k.toString();
+        if (_isRedactedSecretKey(keyStr)) {
+          redacted[keyStr] = '<redacted>';
+        } else {
+          redacted[keyStr] = _redactSecrets(v);
+        }
+      });
+      return redacted;
+    }
+    if (value is Iterable) {
+      return value.map(_redactSecrets).toList();
+    }
+    return value;
   }
 
   Map<String, dynamic> _sanitizeMap(
@@ -54,9 +134,15 @@ class AppStateExporter {
     final sanitizedMap = <String, dynamic>{};
     map.forEach((k, v) {
       final keyStr = k.toString();
+      final lowerKey = keyStr.toLowerCase();
+
+      if (_isRedactedSecretKey(keyStr)) {
+        sanitizedMap[keyStr] = '<redacted>';
+        return;
+      }
+
       final isEmailKey =
-          sanitizePii &&
-          (keyStr.toLowerCase().contains('email') || keyStr == 'emails');
+          sanitizePii && (lowerKey.contains('email') || lowerKey == 'emails');
 
       if (isEmailKey) {
         if (v is String) {
@@ -78,7 +164,7 @@ class AppStateExporter {
   /// Recursively sanitizes data into JSON-encodable types.
   ///
   /// Supported types:
-  /// - Primitives: [bool], [num], [String] (with optional PII masking)
+  /// - Primitives: [bool], [num], [String] (with secret scrubbing and optional PII masking)
   /// - Dates & Times: [DateTime], [Timestamp], [Duration]
   /// - Firestore / Geo: [DocumentReference], [GeoPoint]
   /// - Enums: [Enum] (serialized to `.name`)
@@ -92,7 +178,7 @@ class AppStateExporter {
     }
 
     if (value is String) {
-      return sanitizePii ? maskPii(value) : value;
+      return sanitizePii ? maskPii(value) : scrubSecrets(value);
     }
 
     if (value is DateTime) {
@@ -133,7 +219,7 @@ class AppStateExporter {
           .toList();
     }
 
-    return value.toString();
+    return scrubSecrets(value.toString());
   }
 
   Future<Map<String, dynamic>> exportStateRaw({
@@ -203,9 +289,10 @@ class AppStateExporter {
               .doc(chartId)
               .collection('cycles')
               .get();
-          databaseState['cycles'] = cyclesSnap.docs
-              .map((doc) => doc.data())
-              .toList();
+          final cycleDocs = cyclesSnap.docs.map((doc) => doc.data()).toList();
+          databaseState['cycles'] = sanitizePii
+              ? _summarizeFirestoreCollection(cycleDocs)
+              : cycleDocs;
 
           // Supplements subcollection
           final supplementsSnapshot = await firestore
@@ -213,9 +300,12 @@ class AppStateExporter {
               .doc(chartId)
               .collection('supplements')
               .get();
-          databaseState['supplements'] = supplementsSnapshot.docs
+          final supplementDocs = supplementsSnapshot.docs
               .map((document) => document.data())
               .toList();
+          databaseState['supplements'] = sanitizePii
+              ? _summarizeFirestoreCollection(supplementDocs)
+              : supplementDocs;
 
           // Supplement logs subcollection
           final supplementLogsSnapshot = await firestore
@@ -223,14 +313,23 @@ class AppStateExporter {
               .doc(chartId)
               .collection('supplementLogs')
               .get();
-          databaseState['supplementLogs'] = supplementLogsSnapshot.docs
+          final supplementLogDocs = supplementLogsSnapshot.docs
               .map((document) => document.data())
               .toList();
+          databaseState['supplementLogs'] = sanitizePii
+              ? _summarizeFirestoreCollection(supplementLogDocs)
+              : supplementLogDocs;
         } else {
           databaseState['activeChartDoc'] = null;
-          databaseState['cycles'] = [];
-          databaseState['supplements'] = [];
-          databaseState['supplementLogs'] = [];
+          databaseState['cycles'] = sanitizePii
+              ? _summarizeFirestoreCollection(const [])
+              : [];
+          databaseState['supplements'] = sanitizePii
+              ? _summarizeFirestoreCollection(const [])
+              : [];
+          databaseState['supplementLogs'] = sanitizePii
+              ? _summarizeFirestoreCollection(const [])
+              : [];
         }
 
         // Available charts where user is in userIds
@@ -289,38 +388,48 @@ class AppStateExporter {
         databaseState['stackTrace'] = st.toString();
       }
     } else {
-      // In-memory or offline state export
+      // In-memory, encrypted-decorator, or local offline state export
       databaseState['mode'] = 'in_memory_or_mock';
       try {
         final cycles = await _db.streamCycles().first.timeout(
           const Duration(seconds: 1),
           onTimeout: () => [],
         );
-        databaseState['cycles'] = cycles.map((c) => c.toMap()).toList();
+        databaseState['cycles'] = sanitizePii
+            ? {'redacted': true, 'count': cycles.length}
+            : cycles.map((c) => c.toMap()).toList();
       } catch (_) {
-        databaseState['cycles'] = [];
+        databaseState['cycles'] = sanitizePii
+            ? {'redacted': true, 'count': 0}
+            : [];
       }
       try {
         final supplements = await _db.streamSupplements().first.timeout(
           const Duration(seconds: 1),
           onTimeout: () => [],
         );
-        databaseState['supplements'] = supplements
-            .map((supplement) => supplement.toMap())
-            .toList();
+        databaseState['supplements'] = sanitizePii
+            ? {'redacted': true, 'count': supplements.length}
+            : supplements.map((supplement) => supplement.toMap()).toList();
       } catch (_) {
-        databaseState['supplements'] = [];
+        databaseState['supplements'] = sanitizePii
+            ? {'redacted': true, 'count': 0}
+            : [];
       }
       try {
         final supplementLogs = await _db
             .streamDailySupplementLogs()
             .first
             .timeout(const Duration(seconds: 1), onTimeout: () => {});
-        databaseState['supplementLogs'] = supplementLogs.map(
-          (dateKey, log) => MapEntry(dateKey, log.toMap()),
-        );
+        databaseState['supplementLogs'] = sanitizePii
+            ? {'redacted': true, 'count': supplementLogs.length}
+            : supplementLogs.map(
+                (dateKey, log) => MapEntry(dateKey, log.toMap()),
+              );
       } catch (_) {
-        databaseState['supplementLogs'] = {};
+        databaseState['supplementLogs'] = sanitizePii
+            ? {'redacted': true, 'count': 0}
+            : {};
       }
     }
 
@@ -332,7 +441,7 @@ class AppStateExporter {
     return {
       'exportMetadata': metadata,
       'auth': authState,
-      'databaseState': databaseState,
+      'databaseState': _redactSecrets(databaseState) as Map<String, dynamic>,
       'eventLogs': eventLogs,
     };
   }
