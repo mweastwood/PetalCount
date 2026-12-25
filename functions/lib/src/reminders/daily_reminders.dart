@@ -48,6 +48,11 @@ Future<bool> checkChartHasObservationForDate(
   final targetCycleDoc = eligibleCyclesSnapshot.docs.first;
   final cycleData = targetCycleDoc.data();
 
+  // Never attempt to inspect encrypted cycle documents server-side.
+  if (EncryptedEnvelope.isEncryptedDocument(cycleData)) {
+    return false;
+  }
+
   // Primary source of truth: top-level dailyEntries map on cycle document
   if (cycleData != null && cycleData['dailyEntries'] is Map) {
     final dailyEntries = cycleData['dailyEntries'] as Map;
@@ -218,10 +223,13 @@ Future<DailyRemindersResult> processDailyReminders(
     chartDocs = chartsSnapshot.docs;
   }
 
-  // Collect distinct primary user IDs needing timezone lookup
+  // Collect distinct primary user IDs needing timezone lookup (legacy plaintext charts only)
   final usersNeedingTimezone = <String>{};
   for (final chartDoc in chartDocs) {
     final chart = chartDoc.data() ?? <String, dynamic>{};
+    if (isEncryptedOrMigratingChart(chart)) {
+      continue;
+    }
     final chartTimezone = chart['timezone'] as String?;
     final reminderEnabled = chart['reminderEnabled'];
     if ((hasForceChartId || reminderEnabled != false) &&
@@ -259,6 +267,12 @@ Future<DailyRemindersResult> processDailyReminders(
     final chartId =
         chartDoc.id.isNotEmpty ? chartDoc.id : (chart['id'] as String? ?? '');
     if (chartId.isEmpty) {
+      continue;
+    }
+
+    // Encrypted and migrating charts handle 9:00 PM reminders strictly on-device
+    // so Cloud Functions never inspect encrypted observations (even when forced).
+    if (isEncryptedOrMigratingChart(chart)) {
       continue;
     }
 

@@ -39,7 +39,7 @@ abstract class DatabaseService {
   NotificationPreferences? get latestNotificationPreferences;
   Future<void> updateUserRole(String role);
   Stream<String?> streamUserRole();
-  Future<void> saveFcmToken(String token);
+  Future<void> saveFcmToken(String token, {String? platform});
   Future<void> removeFcmToken(String token);
   Future<void> updateUserTimezone(String timezone);
 

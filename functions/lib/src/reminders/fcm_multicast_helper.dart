@@ -51,6 +51,23 @@ Future<Map<String, Map<String, dynamic>>> fetchUsersInBatches(
   return result;
 }
 
+/// Returns `true` when [chart] is an end-to-end encrypted chart (or currently
+/// migrating to E2EE), meaning server-side Cloud Functions must never inspect
+/// its cycle observations or emit health-content notifications.
+bool isEncryptedOrMigratingChart(Map<String, dynamic>? chart) {
+  if (chart == null) return false;
+  if (chart['encryptionVersion'] != null) return true;
+  final state = chart['encryptionState'];
+  if (state is String && state.trim().isNotEmpty) return true;
+  if (state != null && state is! String) return true;
+  final keyId = chart['keyId'];
+  if (keyId is String && keyId.trim().isNotEmpty) return true;
+  final wrappedKeys = chart['wrappedKeys'];
+  if (wrappedKeys is Map && wrappedKeys.isNotEmpty) return true;
+  if (chart['metadataCiphertext'] != null) return true;
+  return false;
+}
+
 /// Builds a standardized Firebase Cloud Messaging multicast payload map.
 Map<String, dynamic> buildFcmMulticastPayload({
   required List<String> tokens,
@@ -90,6 +107,22 @@ Map<String, dynamic> buildFcmMulticastPayload({
   };
 }
 
+/// Builds a high-priority data-only silent FCM multicast payload (no
+/// `notification` block) used to wake Android devices so they can decrypt
+/// updated E2EE cycles locally without exposing health data to FCM.
+Map<String, dynamic> buildFcmDataOnlyPayload({
+  required List<String> tokens,
+  required Map<String, String> data,
+}) {
+  return <String, dynamic>{
+    'tokens': tokens,
+    'data': data,
+    'android': {
+      'priority': 'high',
+    },
+  };
+}
+
 /// Collects FCM tokens from [sentTokens] whose corresponding [SendResponse]
 /// failed with an invalid or unregistered token error code.
 Set<String> collectInvalidFcmTokens(
@@ -117,13 +150,15 @@ Set<String> collectInvalidFcmTokens(
   return invalidTokens;
 }
 
-/// Atomically prunes [invalidTokens] from user documents in Firestore and
-/// updates [userCache] if provided.
+/// Atomically prunes [invalidTokens] from user documents in Firestore (both
+/// `fcmTokens` and, when present, `androidFcmTokens`) and updates [userCache]
+/// if provided.
 Future<void> pruneInvalidUserFcmTokens(
   FirestoreDatabase db,
   Map<String, List<String>> tokensByUserId,
   Set<String> invalidTokens, {
   Map<String, Map<String, dynamic>>? userCache,
+  Map<String, List<String>>? androidTokensByUserId,
 }) async {
   if (invalidTokens.isEmpty) return;
 
@@ -131,15 +166,33 @@ Future<void> pruneInvalidUserFcmTokens(
     final userId = entry.key;
     final tokens = entry.value;
     final invalidTokensForUser = tokens.where(invalidTokens.contains).toList();
-    if (invalidTokensForUser.isNotEmpty) {
-      await db.collection('users').doc(userId).update({
-        'fcmTokens': FieldValue.arrayRemove(invalidTokensForUser),
-      });
+    final userAndroidTokens = androidTokensByUserId?[userId] ??
+        extractStringList(userCache?[userId]?['androidFcmTokens']);
+    final invalidAndroidTokens =
+        userAndroidTokens.where(invalidTokens.contains).toList();
+
+    if (invalidTokensForUser.isNotEmpty || invalidAndroidTokens.isNotEmpty) {
+      final updates = <String, dynamic>{};
+      if (invalidTokensForUser.isNotEmpty) {
+        updates['fcmTokens'] = FieldValue.arrayRemove(invalidTokensForUser);
+      }
+      if (invalidAndroidTokens.isNotEmpty) {
+        updates['androidFcmTokens'] =
+            FieldValue.arrayRemove(invalidAndroidTokens);
+      }
+      await db.collection('users').doc(userId).update(updates);
 
       final cached = userCache?[userId];
       if (cached != null) {
-        cached['fcmTokens'] =
-            tokens.where((token) => !invalidTokens.contains(token)).toList();
+        if (invalidTokensForUser.isNotEmpty) {
+          cached['fcmTokens'] =
+              tokens.where((token) => !invalidTokens.contains(token)).toList();
+        }
+        if (invalidAndroidTokens.isNotEmpty) {
+          cached['androidFcmTokens'] = userAndroidTokens
+              .where((token) => !invalidTokens.contains(token))
+              .toList();
+        }
       }
     }
   }

@@ -46,7 +46,10 @@ service cloud.firestore {
       );
 
       match /cycles/{cycleId} {
-        allow read, write: if isSignedIn() && request.auth.uid in get(/databases/$(database)/documents/charts/$(chartId)).data.userIds;
+        allow read, delete: if isSignedIn() && request.auth.uid in get(/databases/$(database)/documents/charts/$(chartId)).data.userIds;
+        allow create, update: if isSignedIn() &&
+          request.auth.uid in get(/databases/$(database)/documents/charts/$(chartId)).data.userIds &&
+          (!('lastUpdatedByUid' in request.resource.data) || request.resource.data.lastUpdatedByUid == request.auth.uid);
 
         match /dailyEntries/{entryId} {
           allow read, delete: if isSignedIn() && request.auth.uid in get(/databases/$(database)/documents/charts/$(chartId)).data.userIds;

@@ -96,6 +96,7 @@ class FakeFlutterLocalNotificationsPlugin extends Fake
   InitializationSettings? lastInitSettings;
   bool throwOnInitialize = false;
   bool throwOnZonedSchedule = false;
+  bool throwOnExactZonedSchedule = false;
   bool throwOnCancel = false;
   bool throwOnShow = false;
 
@@ -104,8 +105,10 @@ class FakeFlutterLocalNotificationsPlugin extends Fake
   FakeMacOSFlutterLocalNotificationsPlugin? macOSImplementation;
 
   final List<ScheduledNotificationRecord> scheduledNotifications = [];
+  final Set<int> activeScheduledIds = {};
   final List<int> cancelledNotificationIds = [];
   final List<ShownNotificationRecord> shownNotifications = [];
+  Future<void> Function(int id)? onZonedSchedule;
 
   @override
   Future<bool?> initialize({
@@ -149,9 +152,17 @@ class FakeFlutterLocalNotificationsPlugin extends Fake
     DateTimeComponents? matchDateTimeComponents,
     String? payload,
   }) async {
+    if (onZonedSchedule != null) {
+      await onZonedSchedule!(id);
+    }
     if (throwOnZonedSchedule) {
       throw Exception('Simulated zonedSchedule error');
     }
+    if (throwOnExactZonedSchedule &&
+        androidScheduleMode == AndroidScheduleMode.exactAllowWhileIdle) {
+      throw Exception('Simulated exact alarm permission denied');
+    }
+    activeScheduledIds.add(id);
     scheduledNotifications.add(
       ScheduledNotificationRecord(
         id: id,
@@ -169,6 +180,7 @@ class FakeFlutterLocalNotificationsPlugin extends Fake
     if (throwOnCancel) {
       throw Exception('Simulated cancel error');
     }
+    activeScheduledIds.remove(id);
     cancelledNotificationIds.add(id);
   }
 
@@ -386,148 +398,237 @@ void main() {
     });
   });
 
-  group(
-    'LocalNotificationService - Daily Reminder Scheduling & Cancellation',
-    () {
-      test(
-        'schedules daily reminder for wife with exact channel and payload details',
-        () async {
-          final triggerTime = DateTime(2026, 8, 17, 21, 0);
+  group('LocalNotificationService - Daily Reminder Scheduling & Cancellation', () {
+    test(
+      'schedules daily reminder for wife with exact channel and payload details',
+      () async {
+        final triggerTime = DateTime(2026, 8, 17, 21, 0);
 
-          await service.scheduleDailyReminder(
-            triggerTime: triggerTime,
-            role: UserRole.wife,
-          );
+        await service.scheduleDailyReminder(
+          triggerTime: triggerTime,
+          role: UserRole.wife,
+        );
 
-          expect(service.isReminderScheduled, isTrue);
-          expect(service.scheduledReminderTime, triggerTime);
-          expect(fakePlugin.scheduledNotifications.length, 1);
+        expect(service.isReminderScheduled, isTrue);
+        expect(service.scheduledReminderTime, triggerTime);
+        expect(
+          fakePlugin.scheduledNotifications.length,
+          LocalNotificationService.dailyReminderWindowDays,
+        );
 
-          final record = fakePlugin.scheduledNotifications.first;
-          expect(
-            record.id,
-            LocalNotificationService.dailyReminderNotificationId,
-          );
-          expect(record.id, 900);
-          expect(
-            record.title,
-            CycleNotificationFormatter.dailyLoggingReminder(
-              UserRole.wife,
-            ).title,
-          );
-          expect(
-            record.body,
-            CycleNotificationFormatter.dailyLoggingReminder(UserRole.wife).body,
-          );
-          expect(record.scheduledDate.year, 2026);
-          expect(record.scheduledDate.month, 8);
-          expect(record.scheduledDate.day, 17);
-          expect(record.scheduledDate.hour, 21);
-          expect(record.scheduledDate.minute, 0);
-          expect(
-            record.androidScheduleMode,
-            AndroidScheduleMode.exactAllowWhileIdle,
-          );
+        final record = fakePlugin.scheduledNotifications.first;
+        expect(record.id, LocalNotificationService.dailyReminderNotificationId);
+        expect(record.id, 900);
+        expect(
+          record.title,
+          CycleNotificationFormatter.dailyLoggingReminder(UserRole.wife).title,
+        );
+        expect(
+          record.body,
+          CycleNotificationFormatter.dailyLoggingReminder(UserRole.wife).body,
+        );
+        expect(record.scheduledDate.year, 2026);
+        expect(record.scheduledDate.month, 8);
+        expect(record.scheduledDate.day, 17);
+        expect(record.scheduledDate.hour, 21);
+        expect(record.scheduledDate.minute, 0);
+        expect(
+          record.androidScheduleMode,
+          AndroidScheduleMode.exactAllowWhileIdle,
+        );
 
-          final androidDetails = record.notificationDetails.android;
-          expect(androidDetails, isNotNull);
-          expect(
-            androidDetails!.channelId,
-            LocalNotificationService.notificationChannelId,
-          );
-          expect(
-            androidDetails.channelName,
-            LocalNotificationService.notificationChannelName,
-          );
-          expect(
-            androidDetails.channelDescription,
-            LocalNotificationService.notificationChannelDescription,
-          );
-          expect(androidDetails.importance, Importance.high);
-          expect(androidDetails.priority, Priority.high);
+        // Last slot covers triggerTime + 13 days with non-colliding IDs.
+        final lastRecord = fakePlugin.scheduledNotifications.last;
+        expect(lastRecord.scheduledDate.year, 2026);
+        expect(lastRecord.scheduledDate.month, 8);
+        expect(lastRecord.scheduledDate.day, 30);
+        expect(lastRecord.scheduledDate.hour, 21);
+        final allIds = fakePlugin.scheduledNotifications
+            .map((r) => r.id)
+            .toSet();
+        expect(allIds.length, LocalNotificationService.dailyReminderWindowDays);
+        expect(allIds, isNot(contains(901)));
+        expect(allIds, isNot(contains(902)));
+        expect(allIds, isNot(contains(903)));
+        expect(allIds, isNot(contains(904)));
 
-          final iosDetails = record.notificationDetails.iOS;
-          expect(iosDetails, isNotNull);
-          expect(iosDetails!.presentAlert, isTrue);
-          expect(iosDetails.presentBadge, isTrue);
-          expect(iosDetails.presentSound, isTrue);
-        },
-      );
+        final androidDetails = record.notificationDetails.android;
+        expect(androidDetails, isNotNull);
+        expect(
+          androidDetails!.channelId,
+          LocalNotificationService.notificationChannelId,
+        );
+        expect(
+          androidDetails.channelName,
+          LocalNotificationService.notificationChannelName,
+        );
+        expect(
+          androidDetails.channelDescription,
+          LocalNotificationService.notificationChannelDescription,
+        );
+        expect(androidDetails.importance, Importance.high);
+        expect(androidDetails.priority, Priority.high);
 
-      test(
-        'schedules daily reminder for husband with partner-specific message',
-        () async {
-          final triggerTime = DateTime(2026, 8, 17, 21, 0);
+        final iosDetails = record.notificationDetails.iOS;
+        expect(iosDetails, isNotNull);
+        expect(iosDetails!.presentAlert, isTrue);
+        expect(iosDetails.presentBadge, isTrue);
+        expect(iosDetails.presentSound, isTrue);
+      },
+    );
 
-          await service.scheduleDailyReminder(
-            triggerTime: triggerTime,
-            role: UserRole.husband,
-          );
+    test(
+      'falls back to inexactAllowWhileIdle across rolling window when exact alarm scheduling throws',
+      () async {
+        fakePlugin.throwOnExactZonedSchedule = true;
+        final triggerTime = DateTime(2026, 8, 17, 21, 0);
 
-          expect(service.isReminderScheduled, isTrue);
-          expect(service.scheduledReminderTime, triggerTime);
-          expect(fakePlugin.scheduledNotifications.length, 1);
+        await service.scheduleDailyReminder(triggerTime: triggerTime);
 
-          final record = fakePlugin.scheduledNotifications.first;
-          expect(record.id, 900);
-          expect(
-            record.title,
-            CycleNotificationFormatter.dailyLoggingReminder(
-              UserRole.husband,
-            ).title,
-          );
-          expect(
-            record.body,
-            CycleNotificationFormatter.dailyLoggingReminder(
-              UserRole.husband,
-            ).body,
-          );
-        },
-      );
+        expect(service.isReminderScheduled, isTrue);
+        expect(
+          fakePlugin.scheduledNotifications.length,
+          LocalNotificationService.dailyReminderWindowDays,
+        );
+        expect(
+          fakePlugin.scheduledNotifications.every(
+            (r) =>
+                r.androidScheduleMode ==
+                AndroidScheduleMode.inexactAllowWhileIdle,
+          ),
+          isTrue,
+        );
+      },
+    );
 
-      test(
-        'catches errors during zonedSchedule without unhandled exception',
-        () async {
-          fakePlugin.throwOnZonedSchedule = true;
-          final triggerTime = DateTime(2026, 8, 17, 21, 0);
+    test(
+      'schedules daily reminder for husband with partner-specific message',
+      () async {
+        final triggerTime = DateTime(2026, 8, 17, 21, 0);
 
-          await expectLater(
-            service.scheduleDailyReminder(triggerTime: triggerTime),
-            completes,
-          );
-          expect(service.isReminderScheduled, isTrue);
-          expect(service.scheduledReminderTime, triggerTime);
-        },
-      );
+        await service.scheduleDailyReminder(
+          triggerTime: triggerTime,
+          role: UserRole.husband,
+        );
 
-      test('cancels daily reminder and resets scheduled state', () async {
+        expect(service.isReminderScheduled, isTrue);
+        expect(service.scheduledReminderTime, triggerTime);
+        expect(
+          fakePlugin.scheduledNotifications.length,
+          LocalNotificationService.dailyReminderWindowDays,
+        );
+
+        final record = fakePlugin.scheduledNotifications.first;
+        expect(record.id, 900);
+        expect(
+          record.title,
+          CycleNotificationFormatter.dailyLoggingReminder(
+            UserRole.husband,
+          ).title,
+        );
+        expect(
+          record.body,
+          CycleNotificationFormatter.dailyLoggingReminder(
+            UserRole.husband,
+          ).body,
+        );
+      },
+    );
+
+    test(
+      'catches errors during zonedSchedule without unhandled exception',
+      () async {
+        fakePlugin.throwOnZonedSchedule = true;
+        final triggerTime = DateTime(2026, 8, 17, 21, 0);
+
+        await expectLater(
+          service.scheduleDailyReminder(triggerTime: triggerTime),
+          completes,
+        );
+        expect(service.isReminderScheduled, isTrue);
+        expect(service.scheduledReminderTime, triggerTime);
+      },
+    );
+
+    test(
+      'cancels all rolling daily reminder slots and resets scheduled state',
+      () async {
         final triggerTime = DateTime(2026, 8, 17, 21, 0);
         await service.scheduleDailyReminder(triggerTime: triggerTime);
         expect(service.isReminderScheduled, isTrue);
         expect(service.scheduledReminderTime, triggerTime);
+        fakePlugin.cancelledNotificationIds.clear();
 
         await service.cancelDailyReminder();
 
         expect(service.isReminderScheduled, isFalse);
         expect(service.scheduledReminderTime, isNull);
         expect(
-          fakePlugin.cancelledNotificationIds,
-          contains(LocalNotificationService.dailyReminderNotificationId),
+          fakePlugin.cancelledNotificationIds.length,
+          LocalNotificationService.dailyReminderWindowDays,
         );
-      });
+        for (
+          var day = 0;
+          day < LocalNotificationService.dailyReminderWindowDays;
+          day++
+        ) {
+          expect(
+            fakePlugin.cancelledNotificationIds,
+            contains(
+              LocalNotificationService.dailyReminderNotificationIdForDay(day),
+            ),
+          );
+        }
+      },
+    );
 
-      test(
-        'catches errors during cancelDailyReminder without unhandled exception',
-        () async {
-          fakePlugin.throwOnCancel = true;
+    test(
+      'catches errors during cancelDailyReminder without unhandled exception',
+      () async {
+        fakePlugin.throwOnCancel = true;
 
-          await expectLater(service.cancelDailyReminder(), completes);
-          expect(service.isReminderScheduled, isFalse);
-          expect(service.scheduledReminderTime, isNull);
-        },
-      );
-    },
-  );
+        await expectLater(service.cancelDailyReminder(), completes);
+        expect(service.isReminderScheduled, isFalse);
+        expect(service.scheduledReminderTime, isNull);
+      },
+    );
+
+    test(
+      'calling cancelDailyReminder while scheduleDailyReminder is mid-loop aborts remaining slots and leaves zero active reminders',
+      () async {
+        final pauseAtSlot2 = Completer<void>();
+        final reachedSlot2 = Completer<void>();
+        var callCount = 0;
+
+        fakePlugin.onZonedSchedule = (int id) async {
+          callCount++;
+          if (callCount == 3) {
+            reachedSlot2.complete();
+            await pauseAtSlot2.future;
+          }
+        };
+
+        final scheduleFuture = service.scheduleDailyReminder(
+          triggerTime: DateTime(2026, 8, 17, 21, 0),
+        );
+        await reachedSlot2.future;
+
+        // Trigger sign-out cancellation while scheduleDailyReminder is paused.
+        final cancelFuture = service.cancelDailyReminder();
+        pauseAtSlot2.complete();
+
+        await Future.wait([scheduleFuture, cancelFuture]);
+
+        expect(service.isReminderScheduled, isFalse);
+        expect(service.scheduledReminderTime, isNull);
+        expect(fakePlugin.activeScheduledIds, isEmpty);
+        expect(
+          callCount,
+          lessThan(LocalNotificationService.dailyReminderWindowDays),
+        );
+      },
+    );
+  });
 
   group(
     'LocalNotificationService - Reminder Schedule Sync (syncReminderSchedule)',
@@ -585,12 +686,15 @@ void main() {
 
           expect(service.isReminderScheduled, isTrue);
           expect(service.scheduledReminderTime, DateTime(2026, 8, 17, 21, 0));
-          expect(fakePlugin.scheduledNotifications.length, 1);
+          expect(
+            fakePlugin.scheduledNotifications.length,
+            LocalNotificationService.dailyReminderWindowDays,
+          );
         },
       );
 
       test(
-        'computes and schedules next reminder for tomorrow when already logged today',
+        'computes and schedules rolling reminder starting tomorrow when already logged today',
         () async {
           final now = DateTime(2026, 8, 17, 15, 0);
 
@@ -604,7 +708,12 @@ void main() {
 
           expect(service.isReminderScheduled, isTrue);
           expect(service.scheduledReminderTime, DateTime(2026, 8, 18, 21, 0));
-          expect(fakePlugin.scheduledNotifications.length, 1);
+          expect(
+            fakePlugin.scheduledNotifications.length,
+            LocalNotificationService.dailyReminderWindowDays,
+          );
+          expect(fakePlugin.scheduledNotifications.first.scheduledDate.day, 18);
+          expect(fakePlugin.scheduledNotifications[1].scheduledDate.day, 19);
           expect(
             fakePlugin.scheduledNotifications.first.body,
             CycleNotificationFormatter.dailyLoggingReminder(
@@ -1260,6 +1369,90 @@ void main() {
 
         expect(service.isFcmConfigured, isTrue);
         expect(inMemoryDb.fcmTokens, contains('partial_custom_token'));
+
+        await service.resetFcmForTesting();
+      },
+    );
+
+    test(
+      'setupFcmPushNotifications routes data-only encrypted_chart_update foreground messages to onEncryptedChartUpdate without blank alerts',
+      () async {
+        final inMemoryDb = InMemoryDatabaseService();
+        Services.db = inMemoryDb;
+
+        final messageController = StreamController<RemoteMessage>.broadcast();
+        final capturedPayloads = <Map<String, dynamic>>[];
+
+        await service.setupFcmPushNotifications(
+          onMessageStream: messageController.stream,
+          getToken: () async => 'android_token_1',
+          requestPermission: () async {},
+          onEncryptedChartUpdate: (data) async {
+            capturedPayloads.add(data);
+            return true;
+          },
+        );
+
+        messageController.add(
+          const RemoteMessage(
+            data: {
+              'type': 'encrypted_chart_update',
+              'chartId': 'chart_e2ee_1',
+              'cycleDocId': 'cycle_uuid_99',
+              'eventId': 'evt_fg_1',
+            },
+          ),
+        );
+        await pumpEventQueue();
+
+        expect(capturedPayloads.length, equals(1));
+        expect(capturedPayloads.first['chartId'], equals('chart_e2ee_1'));
+        expect(capturedPayloads.first['cycleDocId'], equals('cycle_uuid_99'));
+        expect(fakePlugin.shownNotifications, isEmpty);
+
+        await service.resetFcmForTesting();
+        await messageController.close();
+      },
+    );
+
+    test(
+      'teardownFcmPushNotifications and user UID changes allow subsequent users to re-register FCM tokens',
+      () async {
+        final dbUserA = InMemoryDatabaseService();
+        Services.db = dbUserA;
+
+        await service.setupFcmPushNotifications(
+          getToken: () async => 'shared_device_token',
+          requestPermission: () async {},
+        );
+        expect(service.isFcmConfigured, isTrue);
+        expect(dbUserA.fcmTokens, contains('shared_device_token'));
+
+        // Explicit teardown (called during Services.signOut) resets state.
+        await service.teardownFcmPushNotifications();
+        expect(service.isFcmConfigured, isFalse);
+
+        // Next user signs in and registers the same device token cleanly.
+        final dbUserB = InMemoryDatabaseService();
+        Services.db = dbUserB;
+        await service.setupFcmPushNotifications(
+          getToken: () async => 'shared_device_token',
+          requestPermission: () async {},
+        );
+        expect(service.isFcmConfigured, isTrue);
+        expect(dbUserB.fcmTokens, contains('shared_device_token'));
+
+        // Even without explicit teardown, switching to a different UID re-registers.
+        final dbUserC = InMemoryDatabaseService()
+          ..setMockCurrentUser(
+            MockUser(uid: 'user_c', email: 'user_c@example.com'),
+          );
+        Services.db = dbUserC;
+        await service.setupFcmPushNotifications(
+          getToken: () async => 'shared_device_token',
+          requestPermission: () async {},
+        );
+        expect(dbUserC.fcmTokens, contains('shared_device_token'));
 
         await service.resetFcmForTesting();
       },

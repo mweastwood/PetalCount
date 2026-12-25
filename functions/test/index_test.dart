@@ -388,6 +388,7 @@ void main() {
         'invokes processCollaboratorFertilityNotification with before and after cycle data',
         () async {
           String? capturedChartId;
+          String? capturedCycleId;
           Map<String, dynamic>? capturedPrev;
           Map<String, dynamic>? capturedCurr;
 
@@ -416,8 +417,16 @@ void main() {
             event,
             db: mockDb,
             messaging: mockMessaging,
-            collaboratorRunner: (db, msg, chartId, prev, curr) async {
+            collaboratorRunner: (
+              db,
+              msg,
+              chartId,
+              prev,
+              curr, {
+              cycleIdentifier,
+            }) async {
               capturedChartId = chartId;
+              capturedCycleId = cycleIdentifier;
               capturedPrev = prev;
               capturedCurr = curr;
               return const CollaboratorNotificationResult(
@@ -428,6 +437,7 @@ void main() {
           );
 
           expect(capturedChartId, equals('chart_123'));
+          expect(capturedCycleId, equals('cycle_1'));
           expect(capturedPrev, equals({'id': 'cycle_1', 'dailyEntries': {}}));
           expect(
             capturedCurr?['dailyEntries'],

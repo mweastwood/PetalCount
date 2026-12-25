@@ -237,11 +237,33 @@ class Services {
   static Future<void> signOut() async {
     try {
       AppRouteManager.clearPendingPairingPayload();
+      // Remove this device's FCM token while the user is still authenticated
+      // so Firestore security rules permit updating users/{uid} and the
+      // signed-out device stops receiving pushes for the previous account.
+      try {
+        final token = await notifications.getFcmToken();
+        if (token != null && token.isNotEmpty) {
+          await db.removeFcmToken(token);
+        }
+      } catch (e, st) {
+        logger.warning(
+          'Failed to remove FCM token during sign-out',
+          category: 'notification',
+          error: e,
+          stackTrace: st,
+        );
+      }
       keyManager.lock();
       if (db is FirebaseDatabaseService) {
         (db as FirebaseDatabaseService).clearEncryptionCaches();
       }
       await clearCloudKeysTracked();
+      try {
+        await notifications.cancelDailyReminder();
+      } catch (_) {}
+      try {
+        await notifications.teardownFcmPushNotifications();
+      } catch (_) {}
     } catch (e, st) {
       logger.error(
         'Failed to clear cached cloud keys during sign-out',

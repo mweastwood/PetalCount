@@ -519,21 +519,23 @@ void main() {
     });
 
     test(
-      'saveFcmToken and removeFcmToken: performs arrayUnion and arrayRemove',
+      'saveFcmToken and removeFcmToken: performs arrayUnion and arrayRemove and tracks androidFcmTokens',
       () async {
-        await service.saveFcmToken('token_1');
-        await service.saveFcmToken('token_2');
+        await service.saveFcmToken('token_1', platform: 'android');
+        await service.saveFcmToken('token_2', platform: 'ios');
 
         final userDocAfterAdd = fakeDb.store['users/user_123']!;
         expect(
           userDocAfterAdd['fcmTokens'],
           containsAll(['token_1', 'token_2']),
         );
+        expect(userDocAfterAdd['androidFcmTokens'], equals(['token_1']));
 
         await service.removeFcmToken('token_1');
 
         final userDocAfterRemove = fakeDb.store['users/user_123']!;
         expect(userDocAfterRemove['fcmTokens'], equals(['token_2']));
+        expect(userDocAfterRemove['androidFcmTokens'], isEmpty);
       },
     );
 

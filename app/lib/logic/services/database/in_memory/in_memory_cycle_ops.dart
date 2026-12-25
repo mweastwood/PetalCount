@@ -269,6 +269,17 @@ mixin _InMemoryCycleOps on _InMemoryDatabaseServiceBase {
       userRole: userRole,
       preferences: preferences,
     );
+
+    final now = DateTime.now();
+    if (date.dateKey == now.dateKey) {
+      await Services.notifications.syncReminderSchedule(
+        chartId: chartId,
+        reminderEnabled: preferences.dailyLoggingReminder,
+        isTodayLogged: true,
+        now: now,
+        role: userRole,
+      );
+    }
   }
 
   @override
@@ -293,5 +304,30 @@ mixin _InMemoryCycleOps on _InMemoryDatabaseServiceBase {
 
     _cycles[chartId]![cycleId] = updatedCycle.toMap();
     _emitCycles();
+
+    final now = DateTime.now();
+    if (date.dateKey == now.dateKey) {
+      final todayKey = now.dateKey;
+      final remainingCycles = (_cycles[chartId] ?? {}).values.map(
+        (d) => Cycle.fromMap(d),
+      );
+      final isTodayLogged = remainingCycles.any(
+        (c) => c.dailyEntries[todayKey]?.observations.isNotEmpty == true,
+      );
+      final preferences = DatabaseHelpers.parseChartNotificationPreferences(
+        _charts[chartId],
+      );
+      final currentUser = _currentUser;
+      final roleStr = currentUser == null
+          ? null
+          : _users[currentUser.uid]?['role'] as String?;
+      await Services.notifications.syncReminderSchedule(
+        chartId: chartId,
+        reminderEnabled: preferences.dailyLoggingReminder,
+        isTodayLogged: isTodayLogged,
+        now: now,
+        role: UserRole.fromString(roleStr),
+      );
+    }
   }
 }

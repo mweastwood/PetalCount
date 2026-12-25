@@ -2,9 +2,11 @@ import 'package:core/core.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:petal_count/logic/services/database/firebase_database_service.dart';
+import 'package:petal_count/logic/services/notification/notification_service.dart';
 import 'package:petal_count/logic/services/security/key_manager_service.dart';
 import 'package:petal_count/logic/services/security/key_store_service.dart';
 import 'package:petal_count/logic/services/security/passkey_prf_service.dart';
+import 'package:petal_count/logic/services/services.dart';
 
 import '../helpers/fake_firebase.dart';
 
@@ -45,6 +47,7 @@ void main() {
     currentUser = FakeUser(uid: 'user_alice', email: 'alice@example.com');
     fakeAuth = FakeFirebaseAuth(currentUser: currentUser);
     keyStore = InMemoryKeyStoreService();
+    Services.notifications = InMemoryNotificationService();
     keyManager = await _createUnlockedKeyManager(
       userId: currentUser.uid,
       keyStore: keyStore,
@@ -1348,6 +1351,90 @@ void main() {
         expect(
           obsComments,
           containsAll(['First concurrent obs', 'Second concurrent obs']),
+        );
+      },
+    );
+
+    test(
+      'saveObservation attaches lastUpdatedByUid & updateEventId on encrypted cycles and reschedules today 9 PM local reminder',
+      () async {
+        await service.createChart();
+        final chartId = service.currentChartId!;
+        final now = DateTime.now();
+
+        await service.saveObservation(
+          date: DateTime(now.year, now.month, now.day, 10, 0),
+          sensation: Sensation.dry,
+          stretch: Stretch.none,
+          colors: const [],
+          consistencies: const [],
+          bleeding: Bleeding.none,
+          bleedingColor: '',
+          painLevel: 0,
+          painTypes: const [],
+          comment: 'Today obs',
+        );
+
+        final cycleKey = fakeDb.store.keys.singleWhere(
+          (k) => k.startsWith('charts/$chartId/cycles/'),
+        );
+        final rawCycle = fakeDb.store[cycleKey]!;
+        expect(rawCycle['lastUpdatedByUid'], equals(currentUser.uid));
+        final firstEventId = rawCycle['updateEventId'] as String?;
+        expect(firstEventId, isNotNull);
+        expect(firstEventId, isNotEmpty);
+
+        // Verify AEAD-encrypted lastObservationEvent metadata inside ciphertext
+        // (never leaked in plaintext Firestore fields).
+        expect(rawCycle.containsKey('lastObservationEvent'), isFalse);
+        final storedChartKey = await keyStore.readChartKey(chartId);
+        expect(storedChartKey, isNotNull);
+        final cycleId = cycleKey.split('/').last;
+        final decryptedCycle = await PetalCrypto.decryptJsonMap(
+          envelope: EncryptedEnvelope.fromMap(rawCycle),
+          key: storedChartKey!.key,
+          aad: PetalCrypto.buildDocumentAad(
+            chartId: chartId,
+            collection: 'cycles',
+            docId: cycleId,
+          ),
+        );
+        final lastObsEvent =
+            decryptedCycle['lastObservationEvent'] as Map<String, dynamic>?;
+        expect(lastObsEvent, isNotNull);
+        expect(lastObsEvent!['eventId'], equals(firstEventId));
+        expect(lastObsEvent['dateKey'], equals(now.dateKey));
+        final savedObsId = lastObsEvent['observationId'] as String;
+        expect(savedObsId, isNotEmpty);
+
+        // Today's local 9 PM reminder was rescheduled to tomorrow 9 PM!
+        final tomorrow = now.addCalendarDays(1);
+        expect(Services.notifications.isReminderScheduled, isTrue);
+        expect(
+          Services.notifications.scheduledReminderTime,
+          equals(DateTime(tomorrow.year, tomorrow.month, tomorrow.day, 21, 0)),
+        );
+
+        // Non-observation edit (updateBipCodes) must NOT emit a fresh updateEventId.
+        await service.updateBipCodes(cycleId, ['6C', '8B']);
+        expect(fakeDb.store[cycleKey]!['updateEventId'], isNull);
+
+        // Deleting today's only observation resyncs the local 9 PM reminder
+        // back to unlogged state (tonight 9 PM if before 9 PM, else tomorrow).
+        await service.deleteObservation(
+          cycleId: cycleId,
+          date: now,
+          observationId: savedObsId,
+        );
+        final expectedAfterDelete = Services.notifications
+            .calculateNextReminderTime(
+              now: DateTime.now(),
+              isTodayLogged: false,
+            );
+        expect(Services.notifications.isReminderScheduled, isTrue);
+        expect(
+          Services.notifications.scheduledReminderTime,
+          equals(expectedAfterDelete),
         );
       },
     );

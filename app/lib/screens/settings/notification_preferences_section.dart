@@ -76,10 +76,12 @@ class NotificationPreferencesSection extends StatelessWidget {
                       ?.observations
                       .isNotEmpty ==
                   true;
+              final roleStr = await Services.db.streamUserRole().first;
               await Services.notifications.syncReminderSchedule(
                 chartId: chartId,
                 reminderEnabled: newValue,
                 isTodayLogged: isTodayLogged,
+                role: UserRole.fromString(roleStr),
               );
             },
           ),

@@ -20,6 +20,7 @@ abstract class NotificationService {
     UserRole role = UserRole.wife,
   });
   Future<void> setupFcmPushNotifications();
+  Future<void> teardownFcmPushNotifications();
   Future<String?> getFcmToken();
   bool get isReminderScheduled;
   DateTime? get scheduledReminderTime;

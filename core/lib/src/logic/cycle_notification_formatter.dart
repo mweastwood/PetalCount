@@ -148,6 +148,13 @@ class CycleNotificationFormatter {
     );
   }
 
+  static NotificationMessage encryptedChartUpdatePushMessage() {
+    return const NotificationMessage(
+      title: 'PetalCount',
+      body: 'Your partner updated the chart',
+    );
+  }
+
   static NotificationMessage collaboratorFertilityPushMessage({
     required UserRole recipientRole,
     required NotificationPreferences preferences,

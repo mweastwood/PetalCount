@@ -102,7 +102,7 @@ mixin _InMemoryAuthUserOps on _InMemoryDatabaseServiceBase {
   String? get userTimezone => _userTimezone;
 
   @override
-  Future<void> saveFcmToken(String token) async {
+  Future<void> saveFcmToken(String token, {String? platform}) async {
     if (token.isNotEmpty && !_fcmTokens.contains(token)) {
       _fcmTokens.add(token);
     }
