@@ -145,6 +145,9 @@ class Services {
       } else {
         keyManager = NoOpKeyManagerService();
       }
+      if (db is FirebaseDatabaseService) {
+        (db as FirebaseDatabaseService).attachKeyManager(keyManager);
+      }
     } catch (e, st) {
       if (db is FirebaseDatabaseService) {
         // Fail closed in cloud mode — never fall back to NoOpKeyManagerService
@@ -157,6 +160,7 @@ class Services {
               'the app or sign in again.',
           logger: logger,
         );
+        (db as FirebaseDatabaseService).attachKeyManager(keyManager);
       } else {
         keyManager = NoOpKeyManagerService();
       }
@@ -232,6 +236,9 @@ class Services {
   static Future<void> signOut() async {
     try {
       keyManager.lock();
+      if (db is FirebaseDatabaseService) {
+        (db as FirebaseDatabaseService).clearEncryptionCaches();
+      }
       await clearCloudKeysTracked();
     } catch (e, st) {
       logger.error(

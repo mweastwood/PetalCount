@@ -163,9 +163,7 @@ class _AddEditSupplementDialogState extends State<AddEditSupplementDialog> {
         ? parsedDurationDays
         : null;
 
-    final id =
-        widget.supplement?.id ??
-        'supp_${DateTime.now().millisecondsSinceEpoch}';
+    final id = widget.supplement?.id ?? PetalCrypto.generateOpaqueDocId();
     final item = SupplementItem(
       id: id,
       name: name,

@@ -1,6 +1,7 @@
 library;
 
 // Models
+export 'src/models/chart_metadata.dart';
 export 'src/models/cycle.dart';
 export 'src/models/daily_entry.dart';
 export 'src/models/notification_preferences.dart';

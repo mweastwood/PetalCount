@@ -72,6 +72,18 @@ class FakeDocumentReference extends Fake
   }
 
   @override
+  Future<DocumentSnapshot<Map<String, dynamic>>> get([
+    GetOptions? options,
+  ]) async {
+    final data = firestoreInstance.store[path];
+    return FakeDocumentSnapshot<Map<String, dynamic>>(
+      id: id,
+      data: data != null ? Map<String, dynamic>.from(data) : null,
+      reference: this,
+    );
+  }
+
+  @override
   Future<void> set(Map<String, dynamic> data, [SetOptions? options]) async {
     firestoreInstance.store[path] = Map<String, dynamic>.from(data);
   }
@@ -80,6 +92,27 @@ class FakeDocumentReference extends Fake
   Future<void> delete() async {
     firestoreInstance.store.remove(path);
   }
+}
+
+class FakeDocumentSnapshot<T extends Object?> extends Fake
+    implements DocumentSnapshot<T> {
+  @override
+  final String id;
+  final T? _data;
+  @override
+  final DocumentReference<T> reference;
+
+  FakeDocumentSnapshot({
+    required this.id,
+    required T? data,
+    required this.reference,
+  }) : _data = data;
+
+  @override
+  bool get exists => _data != null;
+
+  @override
+  T? data() => _data;
 }
 
 class FakeQuerySnapshot extends Fake

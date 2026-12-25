@@ -2,6 +2,9 @@ import 'package:core/core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:petal_count/logic/services/database/firebase_database_service.dart';
+import 'package:petal_count/logic/services/security/key_manager_service.dart';
+import 'package:petal_count/logic/services/security/key_store_service.dart';
+import 'package:petal_count/logic/services/security/passkey_prf_service.dart';
 
 import '../helpers/fake_firebase.dart';
 
@@ -211,27 +214,64 @@ void main() {
   // Group 2: Chart CRUD and Membership Management
   // ===========================================================================
   group('Group 2: Chart CRUD & Membership Management', () {
+    Future<FirebaseDatabaseService> createUnlockedServiceFor(
+      FakeUser user,
+    ) async {
+      fakeAuth.currentUser = user;
+      final keyStore = InMemoryKeyStoreService();
+      final keyManager = KeyManagerService(
+        keyStore: keyStore,
+        passkeyPrf: const UnsupportedPasskeyPrfService(),
+        remoteStore: InMemoryUserKeyRemoteStore(),
+      );
+      final draft = await keyManager.createSetupDraft(user.uid);
+      await keyManager.completeSetup(draft: draft);
+      addTearDown(() {
+        keyManager.dispose();
+        keyStore.dispose();
+      });
+      return FirebaseDatabaseService(
+        auth: fakeAuth,
+        db: fakeDb,
+        keyManager: keyManager,
+        keyStore: keyStore,
+      );
+    }
+
     test(
-      'createChart: creates chart doc with default reminderEnabled and links user without preset supplements',
+      'createChart: creates encrypted chart doc with default reminderEnabled and links user without preset supplements',
       () async {
+        final e2eeService = await createUnlockedServiceFor(currentUser);
         fakeDb.store['users/user_123'] = {
           'uid': 'user_123',
           'email': 'user@example.com',
           'timezone': 'America/New_York',
         };
 
-        await service.createChart();
+        await e2eeService.createChart();
 
-        final createdChartId = service.currentChartId;
+        final createdChartId = e2eeService.currentChartId;
         expect(createdChartId, isNotNull);
 
         final chartData = fakeDb.store['charts/$createdChartId'];
         expect(chartData, isNotNull);
         expect(chartData!['id'], equals(createdChartId));
         expect(chartData['userIds'], equals(['user_123']));
-        expect(chartData['emails'], equals(['user@example.com']));
+        expect(chartData.containsKey('emails'), isFalse);
+        expect(chartData['encryptionVersion'], equals(1));
+        expect(chartData['encryptionState'], equals('active'));
+        expect(chartData['keyId'], isA<String>());
+        expect((chartData['wrappedKeys'] as Map)['user_123'], isA<Map>());
+        expect(chartData['metadataCiphertext'], isA<Map>());
         expect(chartData['reminderEnabled'], isTrue);
         expect(chartData['timezone'], equals('America/New_York'));
+
+        final available = await e2eeService.streamAvailableCharts().first;
+        expect(available.length, equals(1));
+        expect(
+          available.first['collaboratorLabels'],
+          equals({'user_123': 'user@example.com'}),
+        );
 
         // No preset supplements seeded
         final suppKeys = fakeDb.store.keys.where(
@@ -246,20 +286,26 @@ void main() {
     );
 
     test(
-      'createChart: does not store null in emails array when user email is null',
+      'createChart: omits empty collaborator label when user email is null',
       () async {
-        fakeAuth.currentUser = FakeUser(uid: 'anon_user', email: null);
+        final anonUser = FakeUser(uid: 'anon_user', email: null);
+        final e2eeService = await createUnlockedServiceFor(anonUser);
         fakeDb.store['users/anon_user'] = {'uid': 'anon_user', 'email': ''};
 
-        await service.createChart();
+        await e2eeService.createChart();
 
-        final createdChartId = service.currentChartId;
+        final createdChartId = e2eeService.currentChartId;
         expect(createdChartId, isNotNull);
 
         final chartData = fakeDb.store['charts/$createdChartId'];
         expect(chartData, isNotNull);
         expect(chartData!['userIds'], equals(['anon_user']));
-        expect(chartData['emails'], isEmpty);
+        expect(chartData.containsKey('emails'), isFalse);
+        expect(chartData['encryptionVersion'], equals(1));
+
+        final available = await e2eeService.streamAvailableCharts().first;
+        expect(available.length, equals(1));
+        expect(available.first['collaboratorLabels'], isEmpty);
       },
     );
 
