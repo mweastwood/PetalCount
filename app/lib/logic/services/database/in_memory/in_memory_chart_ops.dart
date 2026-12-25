@@ -249,6 +249,44 @@ mixin _InMemoryChartOps on _InMemoryDatabaseServiceBase {
   }
 
   @override
+  Future<PairingPayload> createChartPairingPayload(String chartId) async {
+    final key = await PetalCrypto.generateRandomKey();
+    final keyBytes = await key.extractBytes();
+    return PairingPayload(
+      chartId: chartId,
+      keyId: PetalCrypto.generateOpaqueDocId(),
+      chartKeyBytes: keyBytes,
+    );
+  }
+
+  @override
+  Future<void> acceptChartPairingPayload(PairingPayload payload) async {
+    final chart = _charts[payload.chartId];
+    if (chart == null) {
+      throw Exception('Chart not found: ${payload.chartId}');
+    }
+    chart['needsPairing'] = false;
+    chart['decryptionError'] = false;
+    _chartId = payload.chartId;
+    if (_currentUser != null) {
+      _users[_currentUser!.uid]?['chartId'] = payload.chartId;
+      _authController.add(_currentUser);
+    }
+    _emitCharts();
+    _emitCycles();
+    _emitSupplements();
+    _emitSupplementLogs();
+  }
+
+  @override
+  Future<void> rotateChartKey(String chartId) async {
+    final chart = _charts[chartId];
+    if (chart == null) return;
+    chart['keyRotationPending'] = false;
+    _emitCharts();
+  }
+
+  @override
   Future<void> updateChartReminderSettings(String chartId, bool enabled) async {
     if (_charts.containsKey(chartId)) {
       _charts[chartId]!['reminderEnabled'] = enabled;

@@ -7,6 +7,7 @@ import 'logic/logic.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  AppRouteManager.capturePendingPairingFromUri();
   if (Firebase.apps.isEmpty) {
     await Firebase.initializeApp(
       options: DefaultFirebaseOptions.currentPlatform,

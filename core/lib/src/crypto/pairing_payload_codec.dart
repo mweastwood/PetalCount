@@ -12,6 +12,17 @@ import 'petal_crypto.dart';
 class PairingPayload {
   static const int currentVersion = 1;
 
+  static final RegExp _invalidIdChars = RegExp(r'[\s\x00-\x1F\x7F:/]');
+
+  /// Returns `true` when [value] is a safe single-segment identifier for
+  /// Firestore document paths and key-wrap context strings.
+  static bool isValidIdentifierSegment(String value) {
+    if (value.isEmpty || value != value.trim()) return false;
+    if (value == '.' || value == '..') return false;
+    if (_invalidIdChars.hasMatch(value)) return false;
+    return true;
+  }
+
   final int version;
   final String chartId;
   final String keyId;
@@ -30,15 +41,19 @@ class PairingPayload {
         'Unsupported pairing payload version (expected $currentVersion).',
       );
     }
-    if (chartId.trim().isEmpty) {
+    if (!isValidIdentifierSegment(chartId)) {
       throw ArgumentError.value(
         chartId,
         'chartId',
-        'chartId must not be empty',
+        'chartId must be a valid non-empty identifier without whitespace, ":", "/" or relative path dots',
       );
     }
-    if (keyId.trim().isEmpty) {
-      throw ArgumentError.value(keyId, 'keyId', 'keyId must not be empty');
+    if (!isValidIdentifierSegment(keyId)) {
+      throw ArgumentError.value(
+        keyId,
+        'keyId',
+        'keyId must be a valid non-empty identifier without whitespace, ":", "/" or relative path dots',
+      );
     }
     if (_chartKeyBytes.length != PetalCrypto.keyLengthBytes) {
       throw ArgumentError.value(
@@ -158,11 +173,12 @@ class PairingPayloadCodec {
     if (version is! int || version != PairingPayload.currentVersion) {
       throw FormatException('Unsupported pairing code version: $version.');
     }
-    if (chartId is! String || chartId.trim().isEmpty) {
-      throw const FormatException('Pairing code missing chartId.');
+    if (chartId is! String ||
+        !PairingPayload.isValidIdentifierSegment(chartId)) {
+      throw const FormatException('Pairing code has invalid chartId.');
     }
-    if (keyId is! String || keyId.trim().isEmpty) {
-      throw const FormatException('Pairing code missing keyId.');
+    if (keyId is! String || !PairingPayload.isValidIdentifierSegment(keyId)) {
+      throw const FormatException('Pairing code has invalid keyId.');
     }
     if (encodedKey is! String || encodedKey.isEmpty) {
       throw const FormatException('Pairing code missing key material.');

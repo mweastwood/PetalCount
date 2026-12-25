@@ -7,17 +7,20 @@ import 'logic/logic.dart';
 import 'screens/login_screen.dart';
 import 'screens/chart_selection_screen.dart';
 import 'screens/dashboard_screen.dart';
+import 'screens/security/chart_pairing_pending_screen.dart';
 import 'screens/security/key_setup_screen.dart';
 import 'screens/security/key_unlock_screen.dart';
 import 'widgets/app_lock_gate.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  AppRouteManager.capturePendingPairingFromUri();
   await Services.init();
   mainCommon();
 }
 
 void mainCommon() {
+  AppRouteManager.capturePendingPairingFromUri();
   runApp(const PetalCountApp());
 }
 
@@ -100,7 +103,18 @@ class _AuthGateState extends State<AuthGate> {
 
   KeyManagerService get _keyManager => widget.keyManager ?? Services.keyManager;
 
+  void _scheduleClearPendingPairingPayload() {
+    final stale = AppRouteManager.pendingPairingPayload.value;
+    if (stale == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (identical(AppRouteManager.pendingPairingPayload.value, stale)) {
+        AppRouteManager.clearPendingPairingPayload();
+      }
+    });
+  }
+
   void _clearCloudKeysOnAuthDrop({bool lockKeyManager = true}) {
+    _scheduleClearPendingPairingPayload();
     if (Services.db is FirebaseDatabaseService) {
       (Services.db as FirebaseDatabaseService).clearEncryptionCaches();
     }
@@ -159,6 +173,9 @@ class _AuthGateState extends State<AuthGate> {
         final switchedAccount =
             _lastSignedInUid != null && _lastSignedInUid != user.uid;
         _lastSignedInUid = user.uid;
+        if (switchedAccount) {
+          _scheduleClearPendingPairingPayload();
+        }
 
         if (keyManager.isEnforced) {
           if (switchedAccount ||
@@ -215,23 +232,196 @@ class _AuthGateState extends State<AuthGate> {
                   );
               }
 
-              return _buildSignedInDestination();
+              return _buildSignedInDestination(
+                userId: user.uid,
+                enforcePairingGate: true,
+              );
             },
           );
         }
 
-        return _buildSignedInDestination();
+        return _buildSignedInDestination(
+          userId: user.uid,
+          enforcePairingGate: false,
+        );
       },
     );
   }
 
-  Widget _buildSignedInDestination() {
+  Widget _buildSignedInDestination({
+    required String userId,
+    required bool enforcePairingGate,
+  }) {
     final chartId = Services.db.currentChartId;
     if (chartId == null) {
       return const ChartSelectionScreen();
     }
 
+    if (enforcePairingGate) {
+      return _ActiveChartPairingGate(
+        key: ValueKey('active_chart_gate_${userId}_$chartId'),
+        chartId: chartId,
+        todayOverride: widget.todayOverride,
+      );
+    }
+
     return DashboardScreen(todayOverride: widget.todayOverride);
+  }
+}
+
+class _ActiveChartPairingGate extends StatefulWidget {
+  final String chartId;
+  final DateTime? todayOverride;
+
+  const _ActiveChartPairingGate({
+    super.key,
+    required this.chartId,
+    this.todayOverride,
+  });
+
+  @override
+  State<_ActiveChartPairingGate> createState() =>
+      _ActiveChartPairingGateState();
+}
+
+class _ActiveChartPairingGateState extends State<_ActiveChartPairingGate> {
+  late Stream<List<Map<String, dynamic>>> _chartsStream;
+
+  @override
+  void initState() {
+    super.initState();
+    _chartsStream = Services.db.streamAvailableCharts();
+  }
+
+  void _retryStream() {
+    setState(() {
+      _chartsStream = Services.db.streamAvailableCharts();
+    });
+  }
+
+  Widget _buildFailClosedState({
+    required Key screenKey,
+    required String message,
+  }) {
+    final theme = Theme.of(context);
+    return Scaffold(
+      key: screenKey,
+      appBar: AppBar(
+        title: const Text('Chart Access'),
+        automaticallyImplyLeading: false,
+      ),
+      body: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.lock_outline,
+                  size: 56,
+                  color: theme.colorScheme.error,
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  message,
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodyLarge,
+                ),
+                const SizedBox(height: 24),
+                FilledButton.icon(
+                  key: const Key('active_chart_gate_retry_button'),
+                  onPressed: _retryStream,
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('Retry'),
+                ),
+                const SizedBox(height: 12),
+                OutlinedButton.icon(
+                  key: const Key('active_chart_gate_charts_button'),
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => const ChartSelectionScreen(),
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.swap_horiz),
+                  label: const Text('Select Chart'),
+                ),
+                const SizedBox(height: 8),
+                TextButton.icon(
+                  key: const Key('active_chart_gate_sign_out_button'),
+                  onPressed: Services.signOut,
+                  icon: const Icon(Icons.logout),
+                  label: const Text('Sign Out'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<List<Map<String, dynamic>>>(
+      stream: _chartsStream,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting &&
+            !snapshot.hasData &&
+            !snapshot.hasError) {
+          return const Scaffold(
+            body: Center(child: CircularProgressIndicator()),
+          );
+        }
+
+        if (snapshot.hasError) {
+          return _buildFailClosedState(
+            screenKey: const Key('active_chart_gate_error_screen'),
+            message:
+                'Could not verify encryption status for your active chart. '
+                'Please retry or select another chart.',
+          );
+        }
+
+        final charts = snapshot.data ?? const [];
+        Map<String, dynamic>? activeChart;
+        for (final chart in charts) {
+          if (chart['id'] == widget.chartId) {
+            activeChart = chart;
+            break;
+          }
+        }
+
+        if (activeChart == null) {
+          return _buildFailClosedState(
+            screenKey: const Key('active_chart_gate_missing_screen'),
+            message:
+                'Your active chart could not be verified or is no longer '
+                'accessible. Retry or select another chart.',
+          );
+        }
+
+        final isEncrypted =
+            activeChart['isEncrypted'] == true ||
+            activeChart['encryptionVersion'] != null;
+        final needsPairing = isEncrypted && activeChart['needsPairing'] == true;
+        final hasDecryptionError =
+            isEncrypted && activeChart['decryptionError'] == true;
+
+        if (needsPairing || hasDecryptionError) {
+          return ChartPairingPendingScreen(
+            key: ValueKey('chart_pairing_pending_${widget.chartId}'),
+            chartId: widget.chartId,
+            isRecovery: !needsPairing && hasDecryptionError,
+          );
+        }
+
+        return DashboardScreen(todayOverride: widget.todayOverride);
+      },
+    );
   }
 }
 

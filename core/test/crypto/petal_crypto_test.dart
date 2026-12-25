@@ -911,6 +911,44 @@ void main() {
           ),
           throwsFormatException,
         );
+        for (final badSegment in [
+          'chart/evil',
+          'chart:evil',
+          '..',
+          '.',
+          'chart evil',
+        ]) {
+          expect(
+            () => PairingPayloadCodec.decode(
+              makeRawToken({
+                'v': 1,
+                'c': badSegment,
+                'id': 'k1',
+                'k': PetalCrypto.encodeBase64Url(Uint8List(32)),
+              }),
+            ),
+            throwsFormatException,
+          );
+          expect(
+            () => PairingPayloadCodec.decode(
+              makeRawToken({
+                'v': 1,
+                'c': 'c1',
+                'id': badSegment,
+                'k': PetalCrypto.encodeBase64Url(Uint8List(32)),
+              }),
+            ),
+            throwsFormatException,
+          );
+          expect(
+            () => PairingPayload(
+              chartId: badSegment,
+              keyId: 'k1',
+              chartKeyBytes: Uint8List(32),
+            ),
+            throwsArgumentError,
+          );
+        }
         expect(
           () => PairingPayloadCodec.decode(
             makeRawToken({

@@ -83,6 +83,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         activeChart['userIds'] ?? [],
                       );
                       final hasOtherCollaborators = userIds.length > 1;
+                      final isEncryptedChart =
+                          activeChart['isEncrypted'] == true ||
+                          activeChart['encryptionVersion'] != null;
+                      final keyRotationPending =
+                          activeChart['keyRotationPending'] == true;
                       final isEnabled =
                           (activeChart['reminderEnabled'] as bool?) ?? true;
                       final rawPrefs = activeChart['notificationPreferences'];
@@ -95,6 +100,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
+                          if (isEncryptedChart) ...[
+                            const SizedBox(height: 24),
+                            PartnerPairingCard(
+                              chartId: chartId,
+                              hasOtherCollaborators: hasOtherCollaborators,
+                              keyRotationPending: keyRotationPending,
+                            ),
+                          ],
                           const SizedBox(height: 40),
                           const Divider(),
                           const SizedBox(height: 24),

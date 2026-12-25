@@ -216,5 +216,71 @@ void main() {
         }
       },
     );
+
+    test(
+      'capturePendingPairingFromUri extracts #pair= fragment into memory and immediately scrubs URL fragment',
+      () {
+        AppRouteManager.clearPendingPairingPayload();
+        final payload = PairingPayload(
+          chartId: 'chart_fragment_1',
+          keyId: '33333333-3333-4333-8333-333333333333',
+          chartKeyBytes: List.generate(32, (i) => i + 10),
+        );
+        final uri = PairingPayloadCodec.toFragmentUrl(
+          baseUri: Uri.https('petal-count-dev.web.app', '/'),
+          payload: payload,
+        );
+
+        var clearedCount = 0;
+        final captured = AppRouteManager.capturePendingPairingFromUri(
+          uri: uri,
+          onFragmentCleared: () => clearedCount++,
+        );
+
+        expect(captured, equals(payload));
+        expect(AppRouteManager.pendingPairingPayload.value, equals(payload));
+        expect(clearedCount, equals(1));
+
+        AppRouteManager.clearPendingPairingPayload();
+        expect(AppRouteManager.pendingPairingPayload.value, isNull);
+      },
+    );
+
+    test(
+      'capturePendingPairingFromUri scrubs malformed #pair= fragments and ignores ?pair= query parameters',
+      () async {
+        AppRouteManager.clearPendingPairingPayload();
+
+        var clearedCount = 0;
+        final malformed = AppRouteManager.capturePendingPairingFromUri(
+          uri: Uri.parse(
+            'https://petal-count-dev.web.app/#pair=not_a_valid_code',
+          ),
+          onFragmentCleared: () => clearedCount++,
+        );
+        expect(malformed, isNull);
+        expect(AppRouteManager.pendingPairingPayload.value, isNull);
+        expect(clearedCount, equals(1));
+
+        // Query param ?pair= is never accepted.
+        final queryOnly = AppRouteManager.capturePendingPairingFromUri(
+          uri: Uri.parse(
+            'https://petal-count-dev.web.app/?pair=petalpair1:abc',
+          ),
+          onFragmentCleared: () => clearedCount++,
+        );
+        expect(queryOnly, isNull);
+        expect(clearedCount, equals(1));
+
+        // Services.signOut clears pending pairing payload.
+        AppRouteManager.pendingPairingPayload.value = PairingPayload(
+          chartId: 'chart_signout',
+          keyId: '44444444-4444-4444-8444-444444444444',
+          chartKeyBytes: List.filled(32, 7),
+        );
+        await Services.signOut();
+        expect(AppRouteManager.pendingPairingPayload.value, isNull);
+      },
+    );
   });
 }

@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../logic/logic.dart';
+import 'security/chart_pairing_pending_screen.dart';
 
 class ChartSelectionScreen extends StatefulWidget {
   const ChartSelectionScreen({super.key});
@@ -269,6 +270,86 @@ class _ChartSelectionScreenState extends State<ChartSelectionScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                ValueListenableBuilder<PairingPayload?>(
+                  valueListenable: AppRouteManager.pendingPairingPayload,
+                  builder: (context, pendingPayload, _) {
+                    if (pendingPayload == null) {
+                      return const SizedBox.shrink();
+                    }
+                    Map<String, dynamic>? matchingChart;
+                    for (final chart in charts) {
+                      if (chart['id'] == pendingPayload.chartId) {
+                        matchingChart = chart;
+                        break;
+                      }
+                    }
+                    final isRecovery =
+                        matchingChart != null &&
+                        matchingChart['needsPairing'] != true &&
+                        matchingChart['decryptionError'] == true;
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 16.0),
+                      child: Card(
+                        key: const Key('pending_pairing_link_card'),
+                        color: theme.colorScheme.primaryContainer,
+                        child: ListTile(
+                          leading: Icon(
+                            Icons.vpn_key,
+                            color: theme.colorScheme.onPrimaryContainer,
+                          ),
+                          title: Text(
+                            'Partner Pairing Link Ready',
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              color: theme.colorScheme.onPrimaryContainer,
+                            ),
+                          ),
+                          subtitle: Text(
+                            'Chart ID: ${pendingPayload.chartId}',
+                            style: TextStyle(
+                              color: theme.colorScheme.onPrimaryContainer,
+                            ),
+                          ),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              TextButton(
+                                key: const Key(
+                                  'dismiss_pending_pairing_button',
+                                ),
+                                onPressed:
+                                    AppRouteManager.clearPendingPairingPayload,
+                                child: const Text('Dismiss'),
+                              ),
+                              const SizedBox(width: 4),
+                              FilledButton(
+                                key: const Key('open_pending_pairing_button'),
+                                onPressed: () async {
+                                  final paired = await Navigator.of(context)
+                                      .push<bool>(
+                                        MaterialPageRoute(
+                                          builder: (_) =>
+                                              ChartPairingPendingScreen(
+                                                chartId: pendingPayload.chartId,
+                                                isRecovery: isRecovery,
+                                              ),
+                                        ),
+                                      );
+                                  if (paired == true &&
+                                      context.mounted &&
+                                      Navigator.of(context).canPop()) {
+                                    Navigator.of(context).pop();
+                                  }
+                                },
+                                child: const Text('Unlock'),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
                 if (charts.isNotEmpty) ...[
                   Text(
                     'Your Charts',
@@ -346,34 +427,21 @@ class _ChartSelectionScreenState extends State<ChartSelectionScreen> {
                           onTap: () async {
                             if (isEncrypted &&
                                 (needsPairing || hasDecryptionError)) {
-                              await showDialog<void>(
-                                context: context,
-                                builder: (dialogContext) => AlertDialog(
-                                  title: Text(
-                                    needsPairing
-                                        ? 'Pairing Needed'
-                                        : 'Chart Locked',
-                                  ),
-                                  content: Text(
-                                    needsPairing
-                                        ? 'This chart is end-to-end encrypted. '
-                                              'Ask your partner to share their '
-                                              'chart pairing code so you can '
-                                              'unlock and view it.'
-                                        : 'This chart is end-to-end encrypted '
-                                              'and cannot be decrypted right '
-                                              'now. Please unlock your '
-                                              'encryption key and try again.',
-                                  ),
-                                  actions: [
-                                    TextButton(
-                                      onPressed: () =>
-                                          Navigator.of(dialogContext).pop(),
-                                      child: const Text('OK'),
+                              final paired = await Navigator.of(context)
+                                  .push<bool>(
+                                    MaterialPageRoute(
+                                      builder: (_) => ChartPairingPendingScreen(
+                                        chartId: chartId,
+                                        isRecovery:
+                                            !needsPairing && hasDecryptionError,
+                                      ),
                                     ),
-                                  ],
-                                ),
-                              );
+                                  );
+                              if (paired == true &&
+                                  context.mounted &&
+                                  Navigator.of(context).canPop()) {
+                                Navigator.of(context).pop();
+                              }
                               return;
                             }
                             await Services.db.setActiveChart(chartId);

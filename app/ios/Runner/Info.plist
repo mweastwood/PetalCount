@@ -28,6 +28,8 @@
 	<true/>
 	<key>NSFaceIDUsageDescription</key>
 	<string>PetalCount uses Face ID to lock and unlock your private fertility chart.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>PetalCount uses the camera to scan your partner's chart pairing QR code.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

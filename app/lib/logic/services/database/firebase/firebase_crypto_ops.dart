@@ -35,16 +35,28 @@ class _ChartCryptoState {
   SecretKey get chartKey => storedChartKey!.key;
 }
 
-/// Result of decrypting an [EncryptedEnvelope], carrying the exact
-/// [_ChartCryptoState] that succeeded (after any key-rotation refresh).
+/// Result of decrypting an [EncryptedEnvelope].
+///
+/// [crypto] is ALWAYS the chart's current active [_ChartCryptoState] (safe for
+/// subsequent writes/re-encryption). When decryption fell back to an entry in
+/// `rotationPreviousKeys` during an interrupted multi-batch rotation,
+/// [decryptionCrypto] holds the previous key that decrypted the envelope,
+/// [usedRotationFallbackKey] is `true`, and [rotationFallbackSeq] carries its
+/// monotonic staging sequence number.
 class _DecryptedEnvelopeResult {
   final Map<String, dynamic> plaintext;
   final _ChartCryptoState crypto;
+  final _ChartCryptoState decryptionCrypto;
+  final bool usedRotationFallbackKey;
+  final int rotationFallbackSeq;
 
   const _DecryptedEnvelopeResult({
     required this.plaintext,
     required this.crypto,
-  });
+    _ChartCryptoState? decryptionCrypto,
+    this.usedRotationFallbackKey = false,
+    this.rotationFallbackSeq = 0,
+  }) : decryptionCrypto = decryptionCrypto ?? crypto;
 }
 
 mixin _FirebaseCryptoOps on _FirebaseDatabaseServiceBase {
@@ -342,9 +354,90 @@ mixin _FirebaseCryptoOps on _FirebaseDatabaseServiceBase {
     );
   }
 
+  /// Unwraps any temporary `rotationPreviousKeys` stored on `charts/{chartId}`
+  /// during an interrupted multi-batch (>450 ops) key rotation.
+  ///
+  /// Storing a map keyed by `keyId` with monotonic `stagedSeq` ensures even
+  /// consecutive mid-batch crashes never drop an earlier key while documents
+  /// encrypted under it remain, and breaks duplicate-date ties deterministically.
+  Future<List<({_ChartCryptoState crypto, int stagedSeq})>>
+  _unwrapRotationPreviousKeys({
+    required String chartId,
+    required Map<String, dynamic>? chartData,
+    String? requiredKeyId,
+  }) async {
+    if (chartData == null) return const [];
+    final uid = _currentUserIdOrNull;
+    if (uid == null) return const [];
+
+    final rawPrevious = chartData['rotationPreviousKeys'];
+    if (rawPrevious is! Map || rawPrevious.isEmpty) {
+      return const [];
+    }
+
+    final umk = _requireUnlockedUmk(uid);
+    final unwrapped = <({_ChartCryptoState crypto, int stagedSeq})>[];
+    for (final entry in rawPrevious.entries) {
+      final rawKeyId = entry.key;
+      if (rawKeyId is! String || rawKeyId.trim().isEmpty) continue;
+      final normalizedPrevKeyId = rawKeyId.trim();
+      if (requiredKeyId != null && normalizedPrevKeyId != requiredKeyId) {
+        continue;
+      }
+
+      final value = entry.value;
+      if (value is! Map) continue;
+      if (value['ownerUid'] != uid) continue;
+      final rawPrevWrap = value['wrappedKey'];
+      if (rawPrevWrap is! Map) continue;
+      final rawSeq = value['stagedSeq'];
+      final stagedSeq = rawSeq is int && rawSeq > 0 ? rawSeq : 1;
+
+      final EncryptedEnvelope wrappedEnvelope;
+      try {
+        wrappedEnvelope = EncryptedEnvelope.fromMap(
+          Map<String, dynamic>.from(rawPrevWrap),
+        );
+      } on FormatException {
+        continue;
+      }
+
+      try {
+        final prevKey = await PetalCrypto.unwrapKey(
+          wrapped: wrappedEnvelope,
+          wrappingKey: umk,
+          context: chartKeyWrapContext(
+            chartId: chartId,
+            userId: uid,
+            keyId: normalizedPrevKeyId,
+          ),
+        );
+        unwrapped.add((
+          crypto: _ChartCryptoState.encrypted(
+            encryptionVersion: EncryptedEnvelope.currentVersion,
+            storedChartKey: StoredChartKey(
+              keyId: normalizedPrevKeyId,
+              key: prevKey,
+            ),
+          ),
+          stagedSeq: stagedSeq,
+        ));
+      } on PetalCryptoException {
+        continue;
+      } on ArgumentError {
+        continue;
+      }
+    }
+    return unwrapped;
+  }
+
   /// Decrypts an [EncryptedEnvelope] belonging to [chartId], automatically
   /// refreshing the chart key at most once if [envelope.keyId] differs from
   /// the cached key (e.g., after a partner rotated the chart key).
+  ///
+  /// The returned [_DecryptedEnvelopeResult.crypto] is ALWAYS the chart's
+  /// active key — never a revoked `rotationPreviousKeys` fallback key — so
+  /// write callers cannot accidentally re-encrypt data under an old key.
   Future<_DecryptedEnvelopeResult> _decryptEnvelopeForChart({
     required String chartId,
     required EncryptedEnvelope envelope,
@@ -352,16 +445,20 @@ mixin _FirebaseCryptoOps on _FirebaseDatabaseServiceBase {
     _ChartCryptoState? preResolvedCrypto,
   }) async {
     var didForceRefresh = false;
+    Map<String, dynamic>? fetchedChartData;
     var crypto =
         preResolvedCrypto ??
         await _resolveChartCrypto(chartId, allowMigratingKey: true);
 
     if (!crypto.isEncrypted || crypto.keyId != envelope.keyId) {
       didForceRefresh = true;
+      final snap = await _db.collection('charts').doc(chartId).get();
+      fetchedChartData = snap.exists ? snap.data() : null;
       crypto = await _resolveChartCrypto(
         chartId,
         forceRefresh: true,
         allowMigratingKey: true,
+        chartData: fetchedChartData,
       );
     }
 
@@ -369,6 +466,32 @@ mixin _FirebaseCryptoOps on _FirebaseDatabaseServiceBase {
       throw const ChartEncryptionException(
         'Encountered encrypted document on a chart without encryption keys.',
       );
+    }
+
+    if (crypto.keyId != envelope.keyId) {
+      final chartDataForFallback =
+          fetchedChartData ??
+          (await _db.collection('charts').doc(chartId).get()).data();
+      final fallbackEntries = await _unwrapRotationPreviousKeys(
+        chartId: chartId,
+        chartData: chartDataForFallback,
+        requiredKeyId: envelope.keyId,
+      );
+      if (fallbackEntries.isNotEmpty) {
+        final fallback = fallbackEntries.first;
+        final plaintext = await PetalCrypto.decryptJsonMap(
+          envelope: envelope,
+          key: fallback.crypto.chartKey,
+          aad: aad,
+        );
+        return _DecryptedEnvelopeResult(
+          plaintext: plaintext,
+          crypto: crypto,
+          decryptionCrypto: fallback.crypto,
+          usedRotationFallbackKey: true,
+          rotationFallbackSeq: fallback.stagedSeq,
+        );
+      }
     }
 
     try {

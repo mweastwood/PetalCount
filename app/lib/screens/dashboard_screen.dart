@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../logic/logic.dart';
 import '../widgets/add_observation_dialog.dart';
+import '../widgets/chart_pairing_dialog.dart';
 import '../widgets/daily_detail_sheet.dart';
 import '../widgets/wizard/wizard.dart';
 import 'chart_screen.dart';
@@ -418,47 +419,106 @@ class _DashboardScreenState extends State<DashboardScreen>
           body: GestureDetector(
             onTap: _isSpeedDialOpen ? _closeSpeedDial : null,
             behavior: HitTestBehavior.opaque,
-            child: (cycles.isEmpty && _viewMode != ViewMode.supplements)
-                ? EmptyDashboardView(
-                    onLogFirstObservation: () =>
-                        _showAddObservationDialog(context, null),
-                  )
-                : (isWide
-                      ? Row(
+            child: ValueListenableBuilder<PairingPayload?>(
+              valueListenable: AppRouteManager.pendingPairingPayload,
+              builder: (context, pendingPayload, mainBody) {
+                if (pendingPayload == null) {
+                  return mainBody!;
+                }
+                final theme = Theme.of(context);
+                return Column(
+                  children: [
+                    Material(
+                      key: const Key('dashboard_pending_pairing_banner'),
+                      color: theme.colorScheme.primaryContainer,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 10,
+                        ),
+                        child: Row(
                           children: [
-                            NavigationRail(
-                              selectedIndex: _viewMode.index,
-                              onDestinationSelected: (index) {
-                                final newMode = ViewMode.values[index];
-                                setState(() {
-                                  _viewMode = newMode;
-                                });
-                                _routeManager.updateUrlPath(newMode);
-                              },
-                              labelType: NavigationRailLabelType.all,
-                              destinations: const [
-                                NavigationRailDestination(
-                                  icon: Icon(Icons.list_alt_outlined),
-                                  selectedIcon: Icon(Icons.list_alt),
-                                  label: Text('Observations'),
-                                ),
-                                NavigationRailDestination(
-                                  icon: Icon(Icons.grid_on_outlined),
-                                  selectedIcon: Icon(Icons.grid_on),
-                                  label: Text('Chart'),
-                                ),
-                                NavigationRailDestination(
-                                  icon: Icon(Icons.medication_outlined),
-                                  selectedIcon: Icon(Icons.medication),
-                                  label: Text('Supplements'),
-                                ),
-                              ],
+                            Icon(
+                              Icons.vpn_key,
+                              size: 20,
+                              color: theme.colorScheme.onPrimaryContainer,
                             ),
-                            const VerticalDivider(thickness: 1, width: 1),
-                            Expanded(child: content),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                'Partner pairing link ready for chart ${pendingPayload.chartId}.',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: theme.colorScheme.onPrimaryContainer,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                            TextButton(
+                              key: const Key(
+                                'dashboard_dismiss_pairing_button',
+                              ),
+                              onPressed:
+                                  AppRouteManager.clearPendingPairingPayload,
+                              child: const Text('Dismiss'),
+                            ),
+                            const SizedBox(width: 4),
+                            FilledButton(
+                              key: const Key('dashboard_open_pairing_button'),
+                              onPressed: () {
+                                ChartPairingDialog.showReceive(context);
+                              },
+                              child: const Text('Pair'),
+                            ),
                           ],
-                        )
-                      : content),
+                        ),
+                      ),
+                    ),
+                    Expanded(child: mainBody!),
+                  ],
+                );
+              },
+              child: (cycles.isEmpty && _viewMode != ViewMode.supplements)
+                  ? EmptyDashboardView(
+                      onLogFirstObservation: () =>
+                          _showAddObservationDialog(context, null),
+                    )
+                  : (isWide
+                        ? Row(
+                            children: [
+                              NavigationRail(
+                                selectedIndex: _viewMode.index,
+                                onDestinationSelected: (index) {
+                                  final newMode = ViewMode.values[index];
+                                  setState(() {
+                                    _viewMode = newMode;
+                                  });
+                                  _routeManager.updateUrlPath(newMode);
+                                },
+                                labelType: NavigationRailLabelType.all,
+                                destinations: const [
+                                  NavigationRailDestination(
+                                    icon: Icon(Icons.list_alt_outlined),
+                                    selectedIcon: Icon(Icons.list_alt),
+                                    label: Text('Observations'),
+                                  ),
+                                  NavigationRailDestination(
+                                    icon: Icon(Icons.grid_on_outlined),
+                                    selectedIcon: Icon(Icons.grid_on),
+                                    label: Text('Chart'),
+                                  ),
+                                  NavigationRailDestination(
+                                    icon: Icon(Icons.medication_outlined),
+                                    selectedIcon: Icon(Icons.medication),
+                                    label: Text('Supplements'),
+                                  ),
+                                ],
+                              ),
+                              const VerticalDivider(thickness: 1, width: 1),
+                              Expanded(child: content),
+                            ],
+                          )
+                        : content),
+            ),
           ),
           bottomNavigationBar:
               (isWide || (cycles.isEmpty && _viewMode != ViewMode.supplements))

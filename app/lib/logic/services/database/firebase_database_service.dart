@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 
 import '../../app_config.dart';
+import '../../app_route_manager.dart';
 import '../security/key_manager_service.dart';
 import '../security/key_store_service.dart';
 import '../services.dart';
@@ -51,7 +52,6 @@ abstract class _FirebaseDatabaseServiceBase implements DatabaseService {
   final Map<String, int?> _cachedChartEncryptionVersions = {};
   final Map<String, List<Cycle>> _cachedCyclesByChart = {};
   final Map<String, int> _cycleCacheVersions = {};
-  final Map<String, int> _activeCycleStreamCounts = {};
   final Map<String, Future<void>> _chartWriteQueues = {};
   final StreamController<User?> _authController =
       StreamController<User?>.broadcast();
@@ -96,8 +96,7 @@ abstract class _FirebaseDatabaseServiceBase implements DatabaseService {
   }
 
   /// Serializes write operations targeting the same [chartId] so concurrent
-  /// mutations (e.g. rapid `saveObservation` taps) cannot race to create
-  /// duplicate UUID cycles.
+  /// mutations (e.g. rapid `saveObservation` taps or key rotation) cannot race.
   Future<T> _withChartWriteLock<T>(
     String chartId,
     Future<T> Function() action,
@@ -111,11 +110,13 @@ abstract class _FirebaseDatabaseServiceBase implements DatabaseService {
         completer.completeError(e, st);
       }
     });
-    _chartWriteQueues[chartId] = next.whenComplete(() {
-      if (identical(_chartWriteQueues[chartId], next)) {
+    late final Future<void> entry;
+    entry = next.whenComplete(() {
+      if (identical(_chartWriteQueues[chartId], entry)) {
         _chartWriteQueues.remove(chartId);
       }
     });
+    _chartWriteQueues[chartId] = entry;
     return completer.future;
   }
 
@@ -326,6 +327,7 @@ class FirebaseDatabaseService extends _FirebaseDatabaseServiceBase
         _lastAuthUid = user?.uid;
         if (user != null) {
           if (previousUid != null && previousUid != user.uid) {
+            AppRouteManager.clearPendingPairingPayload();
             _cachedRole = null;
             _cachedPreferencesByChart.clear();
             clearEncryptionCaches();
@@ -337,6 +339,9 @@ class FirebaseDatabaseService extends _FirebaseDatabaseServiceBase
           }
           _cachedChartId = fetchedChartId;
         } else {
+          if (previousUid != null) {
+            AppRouteManager.clearPendingPairingPayload();
+          }
           _cachedChartId = null;
           _cachedRole = null;
           _cachedPreferencesByChart.clear();

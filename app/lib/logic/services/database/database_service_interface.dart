@@ -19,6 +19,9 @@ abstract class DatabaseService {
   Future<void> setActiveChart(String chartId);
   Future<void> deleteChart(String chartId);
   Future<void> leaveChart(String chartId);
+  Future<PairingPayload> createChartPairingPayload(String chartId);
+  Future<void> acceptChartPairingPayload(PairingPayload payload);
+  Future<void> rotateChartKey(String chartId);
   Future<void> updateChartReminderSettings(String chartId, bool enabled);
   Stream<bool> streamChartReminderEnabled(String chartId);
   Future<void> updateNotificationPreferences(
