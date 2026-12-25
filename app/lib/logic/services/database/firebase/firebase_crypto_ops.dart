@@ -342,6 +342,76 @@ mixin _FirebaseCryptoOps on _FirebaseDatabaseServiceBase {
     );
   }
 
+  /// Unwraps any temporary `rotationPreviousKeys` stored on `charts/{chartId}`
+  /// during an interrupted multi-batch (>450 ops) key rotation.
+  ///
+  /// Storing a map keyed by `keyId` ensures even consecutive mid-batch crashes
+  /// never drop an earlier key while documents encrypted under it remain.
+  Future<List<_ChartCryptoState>> _unwrapRotationPreviousKeys({
+    required String chartId,
+    required Map<String, dynamic>? chartData,
+    String? requiredKeyId,
+  }) async {
+    if (chartData == null) return const [];
+    final uid = _currentUserIdOrNull;
+    if (uid == null) return const [];
+
+    final rawPrevious = chartData['rotationPreviousKeys'];
+    if (rawPrevious is! Map || rawPrevious.isEmpty) {
+      return const [];
+    }
+
+    final umk = _requireUnlockedUmk(uid);
+    final unwrapped = <_ChartCryptoState>[];
+    for (final entry in rawPrevious.entries) {
+      final rawKeyId = entry.key;
+      if (rawKeyId is! String || rawKeyId.trim().isEmpty) continue;
+      final normalizedPrevKeyId = rawKeyId.trim();
+      if (requiredKeyId != null && normalizedPrevKeyId != requiredKeyId) {
+        continue;
+      }
+
+      final value = entry.value;
+      if (value is! Map) continue;
+      if (value['ownerUid'] != uid) continue;
+      final rawPrevWrap = value['wrappedKey'];
+      if (rawPrevWrap is! Map) continue;
+
+      final EncryptedEnvelope wrappedEnvelope;
+      try {
+        wrappedEnvelope = EncryptedEnvelope.fromMap(
+          Map<String, dynamic>.from(rawPrevWrap),
+        );
+      } on FormatException {
+        continue;
+      }
+
+      try {
+        final prevKey = await PetalCrypto.unwrapKey(
+          wrapped: wrappedEnvelope,
+          wrappingKey: umk,
+          context: chartKeyWrapContext(
+            chartId: chartId,
+            userId: uid,
+            keyId: normalizedPrevKeyId,
+          ),
+        );
+        unwrapped.add(
+          _ChartCryptoState.encrypted(
+            encryptionVersion: EncryptedEnvelope.currentVersion,
+            storedChartKey: StoredChartKey(
+              keyId: normalizedPrevKeyId,
+              key: prevKey,
+            ),
+          ),
+        );
+      } on PetalCryptoException {
+        continue;
+      }
+    }
+    return unwrapped;
+  }
+
   /// Decrypts an [EncryptedEnvelope] belonging to [chartId], automatically
   /// refreshing the chart key at most once if [envelope.keyId] differs from
   /// the cached key (e.g., after a partner rotated the chart key).
@@ -369,6 +439,27 @@ mixin _FirebaseCryptoOps on _FirebaseDatabaseServiceBase {
       throw const ChartEncryptionException(
         'Encountered encrypted document on a chart without encryption keys.',
       );
+    }
+
+    if (crypto.keyId != envelope.keyId) {
+      final snap = await _db.collection('charts').doc(chartId).get();
+      final fallbackCryptos = await _unwrapRotationPreviousKeys(
+        chartId: chartId,
+        chartData: snap.exists ? snap.data() : null,
+        requiredKeyId: envelope.keyId,
+      );
+      if (fallbackCryptos.isNotEmpty) {
+        final fallbackCrypto = fallbackCryptos.first;
+        final plaintext = await PetalCrypto.decryptJsonMap(
+          envelope: envelope,
+          key: fallbackCrypto.chartKey,
+          aad: aad,
+        );
+        return _DecryptedEnvelopeResult(
+          plaintext: plaintext,
+          crypto: fallbackCrypto,
+        );
+      }
     }
 
     try {

@@ -728,21 +728,42 @@ void main() {
         );
         expect(find.text('Locked'), findsOneWidget);
 
-        // Tapping unpaired chart shows Pairing Needed dialog instead of activating.
+        // Tapping unpaired chart opens ChartPairingPendingScreen instead of activating.
         await tester.tap(find.text('Encrypted Chart (Pairing Needed)'));
         await tester.pumpAndSettle();
-        expect(find.text('Pairing Needed'), findsOneWidget);
+        expect(find.text('Pair Encrypted Chart'), findsOneWidget);
         expect(testDb.activeChartIdsSet, isEmpty);
-        await tester.tap(find.text('OK'));
+        await tester.pageBack();
         await tester.pumpAndSettle();
 
-        // Tapping locked chart shows Chart Locked dialog instead of activating.
+        // Tapping locked chart opens ChartPairingPendingScreen in recovery mode.
         await tester.tap(find.text('Encrypted Chart (Locked)'));
         await tester.pumpAndSettle();
-        expect(find.text('Chart Locked'), findsOneWidget);
+        expect(find.text('Recover Chart Access'), findsOneWidget);
         expect(testDb.activeChartIdsSet, isEmpty);
-        await tester.tap(find.text('OK'));
+      },
+    );
+
+    testWidgets(
+      'renders pending pairing link banner when AppRouteManager.pendingPairingPayload is set',
+      (WidgetTester tester) async {
+        AppRouteManager.pendingPairingPayload.value = PairingPayload(
+          chartId: 'enc_unpaired',
+          keyId: '55555555-5555-4555-8555-555555555555',
+          chartKeyBytes: List.filled(32, 3),
+        );
+        addTearDown(AppRouteManager.clearPendingPairingPayload);
+
+        await tester.pumpWidget(buildTestApp());
         await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('pending_pairing_link_card')),
+          findsOneWidget,
+        );
+        await tester.tap(find.byKey(const Key('open_pending_pairing_button')));
+        await tester.pumpAndSettle();
+        expect(find.text('Pair Encrypted Chart'), findsOneWidget);
       },
     );
   });

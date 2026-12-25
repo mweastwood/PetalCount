@@ -126,24 +126,9 @@ mixin _FirebaseCycleOps on _FirebaseDatabaseServiceBase, _FirebaseCryptoOps {
   ) {
     StreamSubscription<List<Cycle>>? sub;
     late StreamController<List<Cycle>> controller;
-    var active = false;
-
-    void release() {
-      if (!active) return;
-      active = false;
-      final remaining = (_activeCycleStreamCounts[chartId] ?? 1) - 1;
-      if (remaining <= 0) {
-        _activeCycleStreamCounts.remove(chartId);
-      } else {
-        _activeCycleStreamCounts[chartId] = remaining;
-      }
-    }
 
     controller = StreamController<List<Cycle>>(
       onListen: () {
-        active = true;
-        _activeCycleStreamCounts[chartId] =
-            (_activeCycleStreamCounts[chartId] ?? 0) + 1;
         sub = source.listen(
           controller.add,
           onError: (Object error, StackTrace stackTrace) {
@@ -151,18 +136,12 @@ mixin _FirebaseCycleOps on _FirebaseDatabaseServiceBase, _FirebaseCryptoOps {
             _cachedCyclesByChart.remove(chartId);
             controller.addError(error, stackTrace);
           },
-          onDone: () {
-            release();
-            controller.close();
-          },
+          onDone: controller.close,
         );
       },
       onPause: () => sub?.pause(),
       onResume: () => sub?.resume(),
-      onCancel: () {
-        release();
-        return sub?.cancel();
-      },
+      onCancel: () => sub?.cancel(),
     );
 
     return controller.stream;

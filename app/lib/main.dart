@@ -7,6 +7,7 @@ import 'logic/logic.dart';
 import 'screens/login_screen.dart';
 import 'screens/chart_selection_screen.dart';
 import 'screens/dashboard_screen.dart';
+import 'screens/security/chart_pairing_pending_screen.dart';
 import 'screens/security/key_setup_screen.dart';
 import 'screens/security/key_unlock_screen.dart';
 import 'widgets/app_lock_gate.dart';
@@ -18,6 +19,7 @@ void main() async {
 }
 
 void mainCommon() {
+  AppRouteManager.capturePendingPairingFromUri();
   runApp(const PetalCountApp());
 }
 
@@ -215,23 +217,107 @@ class _AuthGateState extends State<AuthGate> {
                   );
               }
 
-              return _buildSignedInDestination();
+              return _buildSignedInDestination(
+                userId: user.uid,
+                enforcePairingGate: true,
+              );
             },
           );
         }
 
-        return _buildSignedInDestination();
+        return _buildSignedInDestination(
+          userId: user.uid,
+          enforcePairingGate: false,
+        );
       },
     );
   }
 
-  Widget _buildSignedInDestination() {
+  Widget _buildSignedInDestination({
+    required String userId,
+    required bool enforcePairingGate,
+  }) {
     final chartId = Services.db.currentChartId;
     if (chartId == null) {
       return const ChartSelectionScreen();
     }
 
+    if (enforcePairingGate) {
+      return _ActiveChartPairingGate(
+        key: ValueKey('active_chart_gate_${userId}_$chartId'),
+        chartId: chartId,
+        todayOverride: widget.todayOverride,
+      );
+    }
+
     return DashboardScreen(todayOverride: widget.todayOverride);
+  }
+}
+
+class _ActiveChartPairingGate extends StatefulWidget {
+  final String chartId;
+  final DateTime? todayOverride;
+
+  const _ActiveChartPairingGate({
+    super.key,
+    required this.chartId,
+    this.todayOverride,
+  });
+
+  @override
+  State<_ActiveChartPairingGate> createState() =>
+      _ActiveChartPairingGateState();
+}
+
+class _ActiveChartPairingGateState extends State<_ActiveChartPairingGate> {
+  late final Stream<List<Map<String, dynamic>>> _chartsStream;
+
+  @override
+  void initState() {
+    super.initState();
+    _chartsStream = Services.db.streamAvailableCharts();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<List<Map<String, dynamic>>>(
+      stream: _chartsStream,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting &&
+            !snapshot.hasData) {
+          return const Scaffold(
+            body: Center(child: CircularProgressIndicator()),
+          );
+        }
+
+        final charts = snapshot.data ?? const [];
+        Map<String, dynamic>? activeChart;
+        for (final chart in charts) {
+          if (chart['id'] == widget.chartId) {
+            activeChart = chart;
+            break;
+          }
+        }
+
+        final isEncrypted =
+            activeChart != null &&
+            (activeChart['isEncrypted'] == true ||
+                activeChart['encryptionVersion'] != null);
+        final needsPairing = isEncrypted && activeChart['needsPairing'] == true;
+        final hasDecryptionError =
+            isEncrypted && activeChart['decryptionError'] == true;
+
+        if (needsPairing || hasDecryptionError) {
+          return ChartPairingPendingScreen(
+            key: ValueKey('chart_pairing_pending_${widget.chartId}'),
+            chartId: widget.chartId,
+            isRecovery: !needsPairing && hasDecryptionError,
+          );
+        }
+
+        return DashboardScreen(todayOverride: widget.todayOverride);
+      },
+    );
   }
 }
 

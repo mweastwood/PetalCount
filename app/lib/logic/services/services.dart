@@ -2,6 +2,7 @@ import 'package:core/core.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import '../app_route_manager.dart';
 import 'database_service.dart';
 import 'notification/notification_service.dart';
 import 'security/app_lock_service.dart';
@@ -235,6 +236,7 @@ class Services {
   /// completes even if key-store cleanup encounters a platform error.
   static Future<void> signOut() async {
     try {
+      AppRouteManager.clearPendingPairingPayload();
       keyManager.lock();
       if (db is FirebaseDatabaseService) {
         (db as FirebaseDatabaseService).clearEncryptionCaches();
