@@ -19,21 +19,18 @@ class EncryptedEnvelope {
     required this.keyId,
     required this.nonce,
     required this.ciphertext,
-  });
+  }) : assert(encryptionVersion >= 1, 'encryptionVersion must be >= 1'),
+       assert(keyId != '', 'keyId must not be empty'),
+       assert(nonce != '', 'nonce must not be empty'),
+       assert(ciphertext != '', 'ciphertext must not be empty');
 
-  /// Returns `true` when [data] represents an encrypted envelope document
-  /// rather than a legacy plaintext document.
+  /// Returns `true` when [data] carries an `encryptionVersion` field (even if
+  /// other fields are corrupted), distinguishing encrypted documents from
+  /// legacy plaintext documents so dual-read clients never silently misread
+  /// corrupted ciphertext documents as plaintext.
   static bool isEncryptedDocument(Map<String, dynamic>? data) {
     if (data == null) return false;
-    final version = data['encryptionVersion'];
-    return version is int &&
-        version >= 1 &&
-        data['keyId'] is String &&
-        (data['keyId'] as String).isNotEmpty &&
-        data['nonce'] is String &&
-        (data['nonce'] as String).isNotEmpty &&
-        data['ciphertext'] is String &&
-        (data['ciphertext'] as String).isNotEmpty;
+    return data['encryptionVersion'] != null;
   }
 
   /// Parses an [EncryptedEnvelope] from a Firestore document map.
@@ -70,8 +67,11 @@ class EncryptedEnvelope {
     );
   }
 
-  /// Attempts to parse an [EncryptedEnvelope], returning `null` if [data] is
-  /// not an encrypted document.
+  /// Returns `null` if [data] is a legacy plaintext document (no
+  /// `encryptionVersion`), or parses and returns the [EncryptedEnvelope].
+  ///
+  /// Throws [FormatException] if `encryptionVersion` is present but the
+  /// envelope is malformed or corrupted.
   static EncryptedEnvelope? tryFromMap(Map<String, dynamic>? data) {
     if (!isEncryptedDocument(data)) return null;
     return EncryptedEnvelope.fromMap(data!);

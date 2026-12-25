@@ -383,33 +383,119 @@ void main() {
     );
 
     test(
-      'always redacts cryptographic key wraps and ciphertext fields even when sanitizePii is false',
+      'always redacts cryptographic key wraps, snake_case variants, nested secrets, and secret tokens even when sanitizePii is false',
       () {
+        const fakeRecoveryKey =
+            'ABCD-EFGH-JKLM-NPQR-STUV-WXYZ-2345-6789-ABCD-EFGH-JKLM-NPQR-STUV-WXYZ';
         final sanitized =
             exporter.sanitizeForJson({
                   'id': 'chart_e2ee',
                   'encryptionVersion': 1,
-                  'wrappedKeys': {'u1': 'secret_wrap'},
+                  'WRAPPEDKEYS': {'u1': 'secret_wrap'},
+                  'wrapped_keys': {'u2': 'snake_wrap'},
                   'umkPasskeyWrap': {'ciphertext': 'abc'},
                   'umkRecoveryWrap': {'ciphertext': 'def'},
-                  'ciphertext': 'raw_cipher',
-                  'metadataCiphertext': 'meta_cipher',
+                  'CipherText': 'raw_cipher',
+                  'metadata_ciphertext': 'meta_cipher',
                   'nonce': 'random_nonce',
-                  'prfSalt': 'salt_value',
-                  'recoveryKey': 'AAAA-BBBB',
+                  'prf_salt': 'salt_value',
+                  'chart_key': 'raw_chart_key',
+                  'fcm_tokens': ['tok-1'],
+                  'nested': [
+                    {
+                      'passphrase': 'secret-pass',
+                      'note':
+                          'Link https://petal-count-dev.web.app/#pair=petalpair1:SECRET_TOKEN and key $fakeRecoveryKey',
+                    },
+                  ],
                 }, sanitizePii: false)
                 as Map<String, dynamic>;
 
         expect(sanitized['id'], 'chart_e2ee');
         expect(sanitized['encryptionVersion'], 1);
-        expect(sanitized['wrappedKeys'], '<redacted>');
+        expect(sanitized['WRAPPEDKEYS'], '<redacted>');
+        expect(sanitized['wrapped_keys'], '<redacted>');
         expect(sanitized['umkPasskeyWrap'], '<redacted>');
         expect(sanitized['umkRecoveryWrap'], '<redacted>');
-        expect(sanitized['ciphertext'], '<redacted>');
-        expect(sanitized['metadataCiphertext'], '<redacted>');
+        expect(sanitized['CipherText'], '<redacted>');
+        expect(sanitized['metadata_ciphertext'], '<redacted>');
         expect(sanitized['nonce'], '<redacted>');
-        expect(sanitized['prfSalt'], '<redacted>');
-        expect(sanitized['recoveryKey'], '<redacted>');
+        expect(sanitized['prf_salt'], '<redacted>');
+        expect(sanitized['chart_key'], '<redacted>');
+        expect(sanitized['fcm_tokens'], '<redacted>');
+
+        final nestedEntry = (sanitized['nested'] as List).single as Map;
+        expect(nestedEntry['passphrase'], '<redacted>');
+        expect(nestedEntry['note'], isNot(contains('SECRET_TOKEN')));
+        expect(nestedEntry['note'], isNot(contains(fakeRecoveryKey)));
+        expect(nestedEntry['note'], contains('<redacted-pairing-token>'));
+        expect(nestedEntry['note'], contains('<redacted-recovery-key>'));
+      },
+    );
+
+    test(
+      'exportStateRaw redacts Firestore secrets and sanitizePii summarizes health collections without leaking observations',
+      () async {
+        fakeFirestore.store['users/user_123'] = {
+          'uid': 'user_123',
+          'email': 'user@example.com',
+          'chartId': 'chart_e2ee',
+          'umkPasskeyWrap': {'ciphertext': 'secret_passkey_wrap'},
+          'umkRecoveryWrap': {'ciphertext': 'secret_recovery_wrap'},
+          'prfSalt': 'raw_prf_salt',
+          'fcmTokens': ['fcm_secret_token'],
+        };
+        fakeFirestore.store['charts/chart_e2ee'] = {
+          'id': 'chart_e2ee',
+          'userIds': ['user_123'],
+          'encryptionVersion': 1,
+          'wrappedKeys': {'user_123': 'wrapped_chart_key'},
+          'metadataCiphertext': 'encrypted_meta',
+        };
+        fakeFirestore.store['charts/chart_e2ee/cycles/uuid-cycle-1'] = {
+          'encryptionVersion': 1,
+          'keyId': 'ck-1',
+          'nonce': 'secret_nonce',
+          'ciphertext': 'secret_cycle_cipher',
+        };
+        fakeFirestore.store['charts/chart_e2ee/cycles/2026-08-01'] = {
+          'id': '2026-08-01',
+          'startDate': '2026-08-01',
+          'dailyEntries': {
+            '2026-08-02': {'comments': 'Private fertility symptom note'},
+          },
+        };
+        fakeFirestore.store['charts/chart_e2ee/supplements/supp-1'] = {
+          'id': 'supp-1',
+          'name': 'Prescription Progesterone',
+        };
+        firebaseService.cachedChartId = 'chart_e2ee';
+
+        // Even exportStateRaw(sanitizePii: false) redacts all crypto/token fields
+        final raw = await exporter.exportStateRaw(sanitizePii: false);
+        final rawDb = raw['databaseState'] as Map<String, dynamic>;
+        expect(rawDb['userDoc']['umkPasskeyWrap'], '<redacted>');
+        expect(rawDb['userDoc']['umkRecoveryWrap'], '<redacted>');
+        expect(rawDb['userDoc']['prfSalt'], '<redacted>');
+        expect(rawDb['userDoc']['fcmTokens'], '<redacted>');
+        expect(rawDb['activeChartDoc']['wrappedKeys'], '<redacted>');
+        expect(rawDb['activeChartDoc']['metadataCiphertext'], '<redacted>');
+
+        // exportStateJson(sanitizePii: true) strips all plaintext health data and secrets
+        final jsonStr = await exporter.exportStateJson(sanitizePii: true);
+        expect(jsonStr, isNot(contains('secret_passkey_wrap')));
+        expect(jsonStr, isNot(contains('wrapped_chart_key')));
+        expect(jsonStr, isNot(contains('secret_cycle_cipher')));
+        expect(jsonStr, isNot(contains('Private fertility symptom note')));
+        expect(jsonStr, isNot(contains('Prescription Progesterone')));
+
+        final decoded = json.decode(jsonStr) as Map<String, dynamic>;
+        final cyclesSummary =
+            decoded['databaseState']['cycles'] as Map<String, dynamic>;
+        expect(cyclesSummary['redacted'], isTrue);
+        expect(cyclesSummary['count'], 2);
+        expect(cyclesSummary['encryptedCount'], 1);
+        expect(cyclesSummary['legacyPlaintextCount'], 1);
       },
     );
   });

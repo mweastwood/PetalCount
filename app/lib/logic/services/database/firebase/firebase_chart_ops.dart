@@ -97,7 +97,7 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase {
       Services.logger.debug(
         'Direct invitation doc lookup failed, falling back to email query',
         category: 'chart',
-        metadata: {'invitationId': invitationId, 'error': e.toString()},
+        metadata: {'error': e.toString()},
       );
     }
 
@@ -117,7 +117,7 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase {
       Services.logger.warning(
         'Invitation not found or already processed',
         category: 'chart',
-        metadata: {'invitationId': invitationId, 'uid': user.uid},
+        metadata: {'uid': user.uid},
       );
       return null;
     }

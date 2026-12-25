@@ -43,12 +43,48 @@ class CycleCoordinator {
     return '${microseconds}_$sequenceNumber';
   }
 
+  /// Merges [source] daily entries into [target], combining and re-resolving
+  /// observations when both maps contain an entry for the same date key.
+  static void _mergeDailyEntries(
+    Map<String, DailyEntry> target,
+    Map<String, DailyEntry> source,
+  ) {
+    source.forEach((dateKey, incomingEntry) {
+      final existing = target[dateKey];
+      if (existing == null) {
+        target[dateKey] = incomingEntry;
+        return;
+      }
+
+      final seenIds = <String>{
+        for (final obs in existing.observations)
+          if (obs.id.isNotEmpty) obs.id,
+      };
+      final combinedObservations = List<Observation>.from(
+        existing.observations,
+      );
+      for (final obs in incomingEntry.observations) {
+        if (obs.id.isEmpty || seenIds.add(obs.id)) {
+          combinedObservations.add(obs);
+        }
+      }
+      combinedObservations.sort(
+        (first, second) => first.timestamp.compareTo(second.timestamp),
+      );
+      target[dateKey] = CreightonLogic.resolveDailyEntry(
+        date: existing.date,
+        observations: combinedObservations,
+      );
+    });
+  }
+
   /// Plans starting a new cycle on [startDate] and reallocating all existing
   /// daily entries across the updated cycle boundaries.
   ///
   /// When [cycleIdBuilder] is provided (e.g. UUIDv4 for encrypted cycles), the
   /// returned identifier is used instead of the date key; any existing cycle
-  /// sharing the exact same [startDate] is replaced cleanly.
+  /// sharing the exact same [startDate] is replaced cleanly while preserving
+  /// its daily entries.
   static CycleMutationPlan planStartNewCycle({
     required List<Cycle> existingCycles,
     required DateTime startDate,
@@ -61,19 +97,17 @@ class CycleCoordinator {
         ? cycleIdBuilder(normalizedStartDate)
         : startDateKey;
 
-    final newCycle = Cycle(
-      id: newCycleIdentifier,
-      startDate: normalizedStartDate,
-      bipCodes: basicInfertilePatternCodes,
-      dailyEntries: const {},
-    );
-
     final identifiersToDelete = <String>[];
     final combinedCycles = <Cycle>[];
+    final preservedDailyEntries = <String, DailyEntry>{};
+    DateTime? preservedManualPeakDate;
+
     for (final cycle in existingCycles) {
       final matchesById = cycle.id == newCycleIdentifier;
       final matchesByStartDate = cycle.startDate.dateKey == startDateKey;
       if (matchesById || matchesByStartDate) {
+        _mergeDailyEntries(preservedDailyEntries, cycle.dailyEntries);
+        preservedManualPeakDate ??= cycle.manualPeakDate;
         if (!matchesById) {
           identifiersToDelete.add(cycle.id);
         }
@@ -81,6 +115,14 @@ class CycleCoordinator {
       }
       combinedCycles.add(cycle);
     }
+
+    final newCycle = Cycle(
+      id: newCycleIdentifier,
+      startDate: normalizedStartDate,
+      manualPeakDate: preservedManualPeakDate,
+      bipCodes: basicInfertilePatternCodes,
+      dailyEntries: preservedDailyEntries,
+    );
     combinedCycles.add(newCycle);
 
     final recalculatedCycles = CreightonLogic.reallocateAndRecalculateCycles(
@@ -98,7 +140,8 @@ class CycleCoordinator {
   ///
   /// When [preserveCycleIdentifier] is `true` (used for opaque UUID cycle IDs
   /// under E2EE), the cycle keeps its existing [Cycle.id] instead of renaming
-  /// to the new date key.
+  /// to the new date key. Any colliding cycle's daily entries are merged so
+  /// observations are never lost.
   static CycleMutationPlan planUpdateCycleStartDate({
     required List<Cycle> existingCycles,
     required String cycleIdentifier,
@@ -119,35 +162,40 @@ class CycleCoordinator {
         ? existingCycle.id
         : newStartDateKey;
 
-    final updatedCycle = Cycle(
-      id: newCycleIdentifier,
-      startDate: normalizedNewStartDate,
-      endDate: existingCycle.endDate,
-      manualPeakDate: existingCycle.manualPeakDate,
-      bipCodes: existingCycle.bipCodes,
-      dailyEntries: existingCycle.dailyEntries,
+    final mergedDailyEntries = Map<String, DailyEntry>.from(
+      existingCycle.dailyEntries,
     );
+    DateTime? mergedManualPeakDate = existingCycle.manualPeakDate;
 
     final identifiersToDelete = <String>[
       if (cycleIdentifier != newCycleIdentifier) cycleIdentifier,
     ];
-    final updatedCycleList = <Cycle>[];
+    final otherCycles = <Cycle>[];
     for (var index = 0; index < existingCycles.length; index++) {
-      if (index == targetIndex) {
-        updatedCycleList.add(updatedCycle);
-      } else {
-        final other = existingCycles[index];
-        final collidesById = other.id == newCycleIdentifier;
-        final collidesByStartDate = other.startDate.dateKey == newStartDateKey;
-        if (collidesById || collidesByStartDate) {
-          if (!collidesById && !identifiersToDelete.contains(other.id)) {
-            identifiersToDelete.add(other.id);
-          }
-          continue;
+      if (index == targetIndex) continue;
+      final other = existingCycles[index];
+      final collidesById = other.id == newCycleIdentifier;
+      final collidesByStartDate = other.startDate.dateKey == newStartDateKey;
+      if (collidesById || collidesByStartDate) {
+        _mergeDailyEntries(mergedDailyEntries, other.dailyEntries);
+        mergedManualPeakDate ??= other.manualPeakDate;
+        if (!collidesById && !identifiersToDelete.contains(other.id)) {
+          identifiersToDelete.add(other.id);
         }
-        updatedCycleList.add(other);
+        continue;
       }
+      otherCycles.add(other);
     }
+
+    final updatedCycle = Cycle(
+      id: newCycleIdentifier,
+      startDate: normalizedNewStartDate,
+      endDate: existingCycle.endDate,
+      manualPeakDate: mergedManualPeakDate,
+      bipCodes: existingCycle.bipCodes,
+      dailyEntries: mergedDailyEntries,
+    );
+    final updatedCycleList = <Cycle>[...otherCycles, updatedCycle];
 
     final recalculatedCycles = CreightonLogic.reallocateAndRecalculateCycles(
       updatedCycleList,

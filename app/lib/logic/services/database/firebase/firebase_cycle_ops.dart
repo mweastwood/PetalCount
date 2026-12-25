@@ -427,11 +427,7 @@ mixin _FirebaseCycleOps on _FirebaseDatabaseServiceBase {
       Services.logger.info(
         'Observation saved successfully',
         category: 'observation',
-        metadata: {
-          'chartId': chartId,
-          'targetCycleId': targetCycleId,
-          'obsId': createdObservation.id,
-        },
+        metadata: {'chartId': chartId},
       );
     } catch (error, stackTrace) {
       Services.logger.error(

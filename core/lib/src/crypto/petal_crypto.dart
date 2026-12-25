@@ -42,6 +42,9 @@ class PetalCrypto {
 
   /// Generates [length] cryptographically secure random bytes.
   static Uint8List randomBytes(int length) {
+    if (length < 0) {
+      throw ArgumentError.value(length, 'length', 'Length must be >= 0.');
+    }
     final bytes = Uint8List(length);
     for (int i = 0; i < length; i++) {
       bytes[i] = _secureRandom.nextInt(256);
@@ -87,6 +90,8 @@ class PetalCrypto {
   /// Derives a deterministic, opaque Firestore document ID for a daily
   /// supplement log on [dateKey] (`YYYY-MM-DD`) keyed by [chartKey].
   ///
+  /// Derives a domain-separated HMAC subkey from [chartKey] via HKDF-SHA256 so
+  /// raw AES-GCM key material is never reused directly across primitives.
   /// Without [chartKey], the resulting 22-character URL-safe token is
   /// computationally indistinguishable from a random identifier, while allowing
   /// collaborators with [chartKey] to perform O(1) Firestore transactions.
@@ -94,9 +99,22 @@ class PetalCrypto {
     required SecretKey chartKey,
     required String dateKey,
   }) async {
+    if (dateKey.trim().isEmpty) {
+      throw ArgumentError.value(
+        dateKey,
+        'dateKey',
+        'dateKey must not be empty.',
+      );
+    }
+    await _validateExtractableKeyLengthIfSupported(chartKey);
+    final logIdKey = await _hkdfSha256.deriveKey(
+      secretKey: chartKey,
+      nonce: utf8.encode('petalcount:v1:supplement-log-id-key'),
+      info: utf8.encode('hmac-sha256'),
+    );
     final mac = await _hmacSha256.calculateMac(
       utf8.encode('petalcount:v1:supplementLog:$dateKey'),
-      secretKey: chartKey,
+      secretKey: logIdKey,
     );
     return encodeBase64Url(mac.bytes.sublist(0, opaqueLogIdBytes));
   }
@@ -112,8 +130,11 @@ class PetalCrypto {
         'PRF secret must be at least 16 bytes long.',
       );
     }
+    if (userId.trim().isEmpty) {
+      throw ArgumentError.value(userId, 'userId', 'userId must not be empty.');
+    }
     return _hkdfSha256.deriveKey(
-      secretKey: SecretKey(prfSecret),
+      secretKey: SecretKey(Uint8List.fromList(prfSecret)),
       nonce: utf8.encode('petalcount:v1:umk-prf-wrap'),
       info: utf8.encode(userId),
     );
@@ -121,11 +142,17 @@ class PetalCrypto {
 
   /// Builds canonical Associated Authenticated Data (AAD) binding a Firestore
   /// ciphertext strictly to its chart, collection, and document path.
+  ///
+  /// Rejects empty segments or segments containing `/` or NUL so path tuples
+  /// cannot collide across boundaries.
   static List<int> buildDocumentAad({
     required String chartId,
     required String collection,
     required String docId,
   }) {
+    _validateAadSegment(chartId, 'chartId');
+    _validateAadSegment(collection, 'collection');
+    _validateAadSegment(docId, 'docId');
     return utf8.encode('petalcount:v1:doc:$chartId/$collection/$docId');
   }
 
@@ -135,7 +162,6 @@ class PetalCrypto {
     required SecretKey key,
     required String keyId,
     required List<int> aad,
-    List<int>? nonceOverride,
   }) async {
     final encoded = utf8.encode(jsonEncode(plaintext));
     return _encryptBytes(
@@ -143,12 +169,12 @@ class PetalCrypto {
       key: key,
       keyId: keyId,
       aad: aad,
-      nonceOverride: nonceOverride,
     );
   }
 
   /// Decrypts an [EncryptedEnvelope] back into a JSON map, verifying the GCM
-  /// tag against [key] and [aad].
+  /// tag against [key], [aad], and the envelope's `encryptionVersion` and
+  /// `keyId`.
   static Future<Map<String, dynamic>> decryptJsonMap({
     required EncryptedEnvelope envelope,
     required SecretKey key,
@@ -180,8 +206,21 @@ class PetalCrypto {
     required SecretKey wrappingKey,
     required String wrappingKeyId,
     required String context,
-    List<int>? nonceOverride,
   }) async {
+    if (wrappingKeyId.trim().isEmpty) {
+      throw ArgumentError.value(
+        wrappingKeyId,
+        'wrappingKeyId',
+        'wrappingKeyId must not be empty.',
+      );
+    }
+    if (context.trim().isEmpty) {
+      throw ArgumentError.value(
+        context,
+        'context',
+        'Key-wrap context must not be empty.',
+      );
+    }
     final rawKeyBytes = await keyToWrap.extractBytes();
     if (rawKeyBytes.length != keyLengthBytes) {
       throw PetalCryptoException(
@@ -193,7 +232,6 @@ class PetalCrypto {
       key: wrappingKey,
       keyId: wrappingKeyId,
       aad: utf8.encode('petalcount:v1:keywrap:$context'),
-      nonceOverride: nonceOverride,
     );
   }
 
@@ -203,6 +241,13 @@ class PetalCrypto {
     required SecretKey wrappingKey,
     required String context,
   }) async {
+    if (context.trim().isEmpty) {
+      throw ArgumentError.value(
+        context,
+        'context',
+        'Key-wrap context must not be empty.',
+      );
+    }
     final rawKeyBytes = await _decryptBytes(
       envelope: wrapped,
       key: wrappingKey,
@@ -216,33 +261,95 @@ class PetalCrypto {
     return SecretKey(rawKeyBytes);
   }
 
+  static void _validateAadSegment(String segment, String name) {
+    if (segment.trim().isEmpty ||
+        segment.contains('/') ||
+        segment.contains('\x00')) {
+      throw ArgumentError.value(
+        segment,
+        name,
+        '$name must be non-empty and must not contain "/" or NUL.',
+      );
+    }
+  }
+
+  static Future<void> _validateExtractableKeyLengthIfSupported(
+    SecretKey key,
+  ) async {
+    try {
+      final bytes = await key.extractBytes();
+      if (bytes.length != keyLengthBytes) {
+        throw PetalCryptoException(
+          'Expected a $keyLengthBytes-byte key, got ${bytes.length}.',
+        );
+      }
+    } on UnsupportedError {
+      // Non-extractable WebCrypto / hardware keys cannot be inspected directly;
+      // the underlying primitive validates their length.
+    }
+  }
+
+  /// Length-prefixed AAD binding the envelope's `encryptionVersion`, `keyId`,
+  /// and caller-supplied [callerAad] unambiguously into AES-256-GCM.
+  static Uint8List _composeEnvelopeAad({
+    required int encryptionVersion,
+    required String keyId,
+    required List<int> callerAad,
+  }) {
+    final prefix = utf8.encode('petalcount:env:v$encryptionVersion:');
+    final keyIdBytes = utf8.encode(keyId);
+    final totalLength =
+        prefix.length + 4 + keyIdBytes.length + 4 + callerAad.length;
+    final buffer = Uint8List(totalLength);
+    final byteData = ByteData.sublistView(buffer);
+
+    var offset = 0;
+    buffer.setAll(offset, prefix);
+    offset += prefix.length;
+
+    byteData.setUint32(offset, keyIdBytes.length, Endian.big);
+    offset += 4;
+    buffer.setAll(offset, keyIdBytes);
+    offset += keyIdBytes.length;
+
+    byteData.setUint32(offset, callerAad.length, Endian.big);
+    offset += 4;
+    buffer.setAll(offset, callerAad);
+
+    return buffer;
+  }
+
   static Future<EncryptedEnvelope> _encryptBytes({
     required List<int> plaintextBytes,
     required SecretKey key,
     required String keyId,
     required List<int> aad,
-    List<int>? nonceOverride,
   }) async {
-    final keyBytes = await key.extractBytes();
-    if (keyBytes.length != keyLengthBytes) {
-      throw PetalCryptoException(
-        'AES-256-GCM requires a $keyLengthBytes-byte key, got ${keyBytes.length}.',
-      );
+    if (keyId.trim().isEmpty) {
+      throw ArgumentError.value(keyId, 'keyId', 'keyId must not be empty.');
     }
+    await _validateExtractableKeyLengthIfSupported(key);
 
-    final nonce = nonceOverride ?? randomBytes(nonceLengthBytes);
-    if (nonce.length != nonceLengthBytes) {
-      throw PetalCryptoException(
-        'AES-256-GCM requires a $nonceLengthBytes-byte nonce, got ${nonce.length}.',
-      );
-    }
-
-    final secretBox = await _aesGcm.encrypt(
-      plaintextBytes,
-      secretKey: key,
-      nonce: nonce,
-      aad: aad,
+    final nonce = randomBytes(nonceLengthBytes);
+    final envelopeAad = _composeEnvelopeAad(
+      encryptionVersion: EncryptedEnvelope.currentVersion,
+      keyId: keyId,
+      callerAad: aad,
     );
+
+    final SecretBox secretBox;
+    try {
+      secretBox = await _aesGcm.encrypt(
+        plaintextBytes,
+        secretKey: key,
+        nonce: nonce,
+        aad: envelopeAad,
+      );
+    } on PetalCryptoException {
+      rethrow;
+    } catch (_) {
+      throw const PetalCryptoException('Encryption failed.');
+    }
 
     final combinedCiphertext = Uint8List(
       secretBox.cipherText.length + secretBox.mac.bytes.length,
@@ -268,6 +375,10 @@ class PetalCrypto {
         'Unsupported encryptionVersion: ${envelope.encryptionVersion}.',
       );
     }
+    if (envelope.keyId.trim().isEmpty) {
+      throw const PetalCryptoException('Encrypted envelope has empty keyId.');
+    }
+    await _validateExtractableKeyLengthIfSupported(key);
 
     final Uint8List nonce;
     final Uint8List combined;
@@ -295,9 +406,18 @@ class PetalCrypto {
       nonce: nonce,
       mac: Mac(combined.sublist(cipherTextLength)),
     );
+    final envelopeAad = _composeEnvelopeAad(
+      encryptionVersion: envelope.encryptionVersion,
+      keyId: envelope.keyId,
+      callerAad: aad,
+    );
 
     try {
-      final clear = await _aesGcm.decrypt(secretBox, secretKey: key, aad: aad);
+      final clear = await _aesGcm.decrypt(
+        secretBox,
+        secretKey: key,
+        aad: envelopeAad,
+      );
       return Uint8List.fromList(clear);
     } on SecretBoxAuthenticationError {
       throw const PetalCryptoException(

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
@@ -5,7 +6,7 @@ import 'package:cryptography/cryptography.dart';
 import 'petal_crypto.dart';
 
 /// Human-friendly Base32 codec for 256-bit Recovery Keys with an embedded
-/// 24-bit SHA-256 checksum.
+/// domain-separated 24-bit SHA-256 checksum.
 ///
 /// Format: 32 key bytes + 3 checksum bytes = 35 bytes (280 bits) -> exactly
 /// 56 unambiguous Base32 characters grouped as 14 hyphen-separated 4-char
@@ -15,6 +16,9 @@ class RecoveryKeyCodec {
   const RecoveryKeyCodec._();
 
   static const String _alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  static final List<int> _checksumDomain = utf8.encode(
+    'petalcount:v1:recovery-checksum:',
+  );
   static const int _checksumBytes = 3;
   static const int _totalPayloadBytes =
       PetalCrypto.keyLengthBytes + _checksumBytes; // 35 bytes = 280 bits
@@ -39,13 +43,10 @@ class RecoveryKeyCodec {
       );
     }
 
-    final digest = await _sha256.hash(keyBytes);
+    final checksum = await _computeChecksum(keyBytes);
     final payload = Uint8List(_totalPayloadBytes);
     payload.setAll(0, keyBytes);
-    payload.setAll(
-      PetalCrypto.keyLengthBytes,
-      digest.bytes.sublist(0, _checksumBytes),
-    );
+    payload.setAll(PetalCrypto.keyLengthBytes, checksum);
 
     final encoded = _encodeBase32(payload);
     final buffer = StringBuffer();
@@ -58,26 +59,26 @@ class RecoveryKeyCodec {
     return buffer.toString();
   }
 
-  /// Decodes a Recovery Key string (ignoring hyphens and whitespace,
-  /// case-insensitive) and verifies its 24-bit SHA-256 checksum.
+  /// Decodes a Recovery Key string (ignoring hyphens, Unicode smart-dashes,
+  /// and whitespace; ASCII case-insensitive) and verifies its 24-bit SHA-256
+  /// checksum.
   ///
   /// Throws a [FormatException] on invalid length, illegal characters, or
   /// checksum mismatch.
   static Future<SecretKey> decode(String rawInput) async {
-    final cleaned = _normalize(rawInput);
-    if (cleaned.length != _encodedCharCount) {
+    final cleanedRunes = _normalizeRunes(rawInput);
+    if (cleanedRunes.length != _encodedCharCount) {
       throw FormatException(
         'Recovery key must contain $_encodedCharCount characters '
-        '(found ${cleaned.length}).',
+        '(found ${cleanedRunes.length}).',
       );
     }
 
-    final payload = _decodeBase32(cleaned);
+    final payload = _decodeBase32(cleanedRunes);
     final keyBytes = payload.sublist(0, PetalCrypto.keyLengthBytes);
     final providedChecksum = payload.sublist(PetalCrypto.keyLengthBytes);
 
-    final digest = await _sha256.hash(keyBytes);
-    final expectedChecksum = digest.bytes.sublist(0, _checksumBytes);
+    final expectedChecksum = await _computeChecksum(keyBytes);
 
     int diff = 0;
     for (int i = 0; i < _checksumBytes; i++) {
@@ -103,20 +104,39 @@ class RecoveryKeyCodec {
     }
   }
 
-  static String _normalize(String input) {
-    final buffer = StringBuffer();
-    for (final codeUnit in input.toUpperCase().codeUnits) {
-      // Skip whitespace and hyphens
-      if (codeUnit == 0x2D || // '-'
-          codeUnit == 0x20 || // ' '
-          codeUnit == 0x0A || // '\n'
-          codeUnit == 0x0D || // '\r'
-          codeUnit == 0x09) {
+  static Future<List<int>> _computeChecksum(List<int> keyBytes) async {
+    final input = Uint8List(_checksumDomain.length + keyBytes.length);
+    input.setAll(0, _checksumDomain);
+    input.setAll(_checksumDomain.length, keyBytes);
+    final digest = await _sha256.hash(input);
+    return digest.bytes.sublist(0, _checksumBytes);
+  }
+
+  static List<int> _normalizeRunes(String input) {
+    final runes = <int>[];
+    for (final rune in input.runes) {
+      // Skip whitespace, non-breaking spaces, ASCII hyphens, and Unicode dashes
+      if (rune == 0x2D || // '-'
+          rune == 0x20 || // ' '
+          rune == 0x0A || // '\n'
+          rune == 0x0D || // '\r'
+          rune == 0x09 || // '\t'
+          rune == 0x00A0 || // NBSP
+          rune == 0x2011 || // non-breaking hyphen
+          rune == 0x2012 || // figure dash
+          rune == 0x2013 || // en-dash
+          rune == 0x2014 || // em-dash
+          rune == 0x2212) {
         continue;
       }
-      buffer.writeCharCode(codeUnit);
+      // Uppercase ASCII lowercase letters only (avoiding e.g. 'ß' -> 'SS')
+      if (rune >= 0x61 && rune <= 0x7A) {
+        runes.add(rune - 0x20);
+      } else {
+        runes.add(rune);
+      }
     }
-    return buffer.toString();
+    return runes;
   }
 
   static String _encodeBase32(Uint8List bytes) {
@@ -130,23 +150,24 @@ class RecoveryKeyCodec {
       while (bitsInBuffer >= 5) {
         bitsInBuffer -= 5;
         final index = (bitBuffer >> bitsInBuffer) & 0x1F;
+        bitBuffer &= (1 << bitsInBuffer) - 1;
         buffer.write(_alphabet[index]);
       }
     }
     return buffer.toString();
   }
 
-  static Uint8List _decodeBase32(String chars) {
+  static Uint8List _decodeBase32(List<int> runes) {
     final output = Uint8List(_totalPayloadBytes);
     int outIndex = 0;
     int bitBuffer = 0;
     int bitsInBuffer = 0;
 
-    for (final codeUnit in chars.codeUnits) {
-      final value = _charToValue[codeUnit];
+    for (final rune in runes) {
+      final value = _charToValue[rune];
       if (value == null) {
         throw FormatException(
-          'Illegal character "${String.fromCharCode(codeUnit)}" in recovery key.',
+          'Illegal character "${String.fromCharCode(rune)}" in recovery key.',
         );
       }
       bitBuffer = (bitBuffer << 5) | value;
@@ -154,6 +175,7 @@ class RecoveryKeyCodec {
       if (bitsInBuffer >= 8) {
         bitsInBuffer -= 8;
         output[outIndex++] = (bitBuffer >> bitsInBuffer) & 0xFF;
+        bitBuffer &= (1 << bitsInBuffer) - 1;
       }
     }
     return output;

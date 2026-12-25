@@ -15,14 +15,21 @@ class PairingPayload {
   final int version;
   final String chartId;
   final String keyId;
-  final Uint8List chartKeyBytes;
+  final Uint8List _chartKeyBytes;
 
   PairingPayload({
     this.version = currentVersion,
     required this.chartId,
     required this.keyId,
     required List<int> chartKeyBytes,
-  }) : chartKeyBytes = Uint8List.fromList(chartKeyBytes) {
+  }) : _chartKeyBytes = Uint8List.fromList(chartKeyBytes) {
+    if (version != currentVersion) {
+      throw ArgumentError.value(
+        version,
+        'version',
+        'Unsupported pairing payload version (expected $currentVersion).',
+      );
+    }
     if (chartId.trim().isEmpty) {
       throw ArgumentError.value(
         chartId,
@@ -33,16 +40,42 @@ class PairingPayload {
     if (keyId.trim().isEmpty) {
       throw ArgumentError.value(keyId, 'keyId', 'keyId must not be empty');
     }
-    if (this.chartKeyBytes.length != PetalCrypto.keyLengthBytes) {
+    if (_chartKeyBytes.length != PetalCrypto.keyLengthBytes) {
       throw ArgumentError.value(
-        this.chartKeyBytes.length,
+        _chartKeyBytes.length,
         'chartKeyBytes',
         'chartKeyBytes must be ${PetalCrypto.keyLengthBytes} bytes',
       );
     }
   }
 
-  SecretKey toSecretKey() => SecretKey(chartKeyBytes);
+  /// Returns a defensive copy of the 32-byte chart key so callers cannot
+  /// mutate this [PairingPayload].
+  Uint8List get chartKeyBytes => Uint8List.fromList(_chartKeyBytes);
+
+  /// Returns a [SecretKey] wrapping a fresh copy of the chart key bytes.
+  SecretKey toSecretKey() => SecretKey(Uint8List.fromList(_chartKeyBytes));
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    if (other is! PairingPayload) return false;
+    if (other.version != version ||
+        other.chartId != chartId ||
+        other.keyId != keyId ||
+        other._chartKeyBytes.length != _chartKeyBytes.length) {
+      return false;
+    }
+    int diff = 0;
+    for (int i = 0; i < _chartKeyBytes.length; i++) {
+      diff |= _chartKeyBytes[i] ^ other._chartKeyBytes[i];
+    }
+    return diff == 0;
+  }
+
+  @override
+  int get hashCode =>
+      Object.hash(version, chartId, keyId, Object.hashAll(_chartKeyBytes));
 
   /// Intentionally omits raw key bytes so logs never print secrets.
   @override
@@ -65,7 +98,7 @@ class PairingPayloadCodec {
         'v': payload.version,
         'c': payload.chartId,
         'id': payload.keyId,
-        'k': PetalCrypto.encodeBase64Url(payload.chartKeyBytes),
+        'k': PetalCrypto.encodeBase64Url(payload._chartKeyBytes),
       }),
     );
     return '$prefix${PetalCrypto.encodeBase64Url(jsonBytes)}';
@@ -85,8 +118,11 @@ class PairingPayloadCodec {
 
   /// Extracts and decodes a [PairingPayload] from:
   /// - a raw `petalpair1:...` token,
-  /// - a `#pair=petalpair1:...` fragment string, or
+  /// - a `#pair=petalpair1:...` or `pair=petalpair1:...` fragment string, or
   /// - a full URL containing `#pair=petalpair1:...`.
+  ///
+  /// Rejects URLs carrying `pair=` in query parameters (`?pair=...`) to
+  /// prevent accidental server-side leakage of chart keys.
   static PairingPayload decode(String rawInput) {
     final token = _extractToken(rawInput);
     if (!token.startsWith(prefix)) {
@@ -154,7 +190,10 @@ class PairingPayloadCodec {
   }
 
   /// Extracts a [PairingPayload] from a [Uri]'s fragment if present, or
-  /// returns `null` if the URI does not contain a `#pair=` fragment.
+  /// returns `null` if the URI does not contain a `#pair=` fragment parameter.
+  ///
+  /// Throws [FormatException] when a `#pair=` fragment parameter is present
+  /// but contains malformed percent-encoding or an invalid pairing payload.
   static PairingPayload? tryDecodeFromUri(Uri uri) {
     if (uri.fragment.isEmpty) return null;
     final token = _extractFromFragment(uri.fragment);
@@ -168,15 +207,26 @@ class PairingPayloadCodec {
       return trimmed;
     }
 
-    // Check if input is a full URI with a fragment
+    // Full URI or fragment string containing '#'
     final hashIndex = trimmed.indexOf('#');
     if (hashIndex != -1) {
       final fragment = trimmed.substring(hashIndex + 1);
       final fromFragment = _extractFromFragment(fragment);
       if (fromFragment != null) return fromFragment;
+      throw const FormatException(
+        'URL fragment does not contain a pairing code.',
+      );
     }
 
-    // Check bare fragment (`pair=petalpair1:...`)
+    // Explicitly reject URLs or query strings without a '#' fragment so
+    // pairing keys passed in HTTP query parameters (?pair=...) are never accepted.
+    if (trimmed.contains('://') || trimmed.contains('?')) {
+      throw const FormatException(
+        'Pairing codes must be passed in a URL fragment (#pair=...), never a query parameter.',
+      );
+    }
+
+    // Bare fragment (`pair=petalpair1:...` or `a=1&pair=petalpair1:...`)
     final fromBareFragment = _extractFromFragment(trimmed);
     if (fromBareFragment != null) return fromBareFragment;
 
@@ -189,7 +239,14 @@ class PairingPayloadCodec {
       if (eqIndex == -1) continue;
       final key = part.substring(0, eqIndex);
       if (key == fragmentKey) {
-        return Uri.decodeComponent(part.substring(eqIndex + 1)).trim();
+        final rawValue = part.substring(eqIndex + 1);
+        try {
+          return Uri.decodeComponent(rawValue).trim();
+        } on ArgumentError {
+          throw const FormatException(
+            'Pairing code fragment contains invalid percent-encoding.',
+          );
+        }
       }
     }
     return null;

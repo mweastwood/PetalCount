@@ -30,6 +30,16 @@ class BackupKdfParams {
     parallelism: 1,
   );
 
+  /// Minimum memory (KiB) allowed when creating new backups.
+  static const int minEncodeMemoryKiB = 1024;
+
+  /// Upper bounds protecting clients against maliciously huge KDF headers
+  /// (OOM / UI freeze DoS) when decrypting untrusted `.petalbackup` files.
+  static const int maxMemoryKiB = 128 * 1024; // 128 MiB
+  static const int maxIterations = 20;
+  static const int maxParallelism = 8;
+  static const int maxWorkFactor = 256 * 1024; // memoryKiB * iterations
+
   final int memoryKiB;
   final int iterations;
   final int parallelism;
@@ -39,6 +49,34 @@ class BackupKdfParams {
     required this.iterations,
     required this.parallelism,
   });
+
+  /// Returns an error description if these Argon2id parameters violate RFC 9106
+  /// invariants (`memoryKiB >= 8 * parallelism`) or safety caps, or `null` if
+  /// valid.
+  String? validateError({bool forEncode = false}) {
+    if (parallelism < 1 || parallelism > maxParallelism) {
+      return 'Backup KDF parallelism must be between 1 and $maxParallelism '
+          '(got $parallelism).';
+    }
+    if (iterations < 1 || iterations > maxIterations) {
+      return 'Backup KDF iterations must be between 1 and $maxIterations '
+          '(got $iterations).';
+    }
+    final minMemory = 8 * parallelism;
+    if (memoryKiB < minMemory || memoryKiB > maxMemoryKiB) {
+      return 'Backup KDF memoryKiB must be between $minMemory and '
+          '$maxMemoryKiB (got $memoryKiB).';
+    }
+    if (forEncode && memoryKiB < minEncodeMemoryKiB) {
+      return 'Backup KDF memoryKiB for encoding must be at least '
+          '$minEncodeMemoryKiB KiB (got $memoryKiB).';
+    }
+    if (memoryKiB * iterations > maxWorkFactor) {
+      return 'Backup KDF work factor (memoryKiB * iterations) exceeds '
+          'safe cap of $maxWorkFactor.';
+    }
+    return null;
+  }
 }
 
 /// Plaintext payload serialized inside an encrypted `.petalbackup` file.
@@ -73,11 +111,22 @@ class BackupArchiveData {
   };
 
   factory BackupArchiveData.fromMap(Map<String, dynamic> map) {
-    final schemaVersion = (map['schemaVersion'] as int?) ?? 1;
-    final exportedAtRaw = map['exportedAt']?.toString() ?? '';
-    final exportedAt =
-        DateTime.tryParse(exportedAtRaw)?.toUtc() ??
-        DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+    final rawSchemaVersion = map['schemaVersion'];
+    if (rawSchemaVersion is! int ||
+        rawSchemaVersion < 1 ||
+        rawSchemaVersion > currentSchemaVersion) {
+      throw FormatException(
+        'Unsupported backup schemaVersion: $rawSchemaVersion.',
+      );
+    }
+
+    final exportedAtRaw = map['exportedAt'];
+    final exportedAt = exportedAtRaw is String
+        ? DateTime.tryParse(exportedAtRaw)?.toUtc()
+        : null;
+    if (exportedAt == null) {
+      throw const FormatException('Backup payload missing valid exportedAt.');
+    }
 
     final rawCycles = (map['cycles'] as List?) ?? const [];
     final cycles = rawCycles
@@ -107,7 +156,7 @@ class BackupArchiveData {
         : null;
 
     return BackupArchiveData(
-      schemaVersion: schemaVersion,
+      schemaVersion: rawSchemaVersion,
       exportedAt: exportedAt,
       cycles: cycles,
       supplements: supplements,
@@ -135,12 +184,17 @@ class BackupArchiveCodec {
     required String passphrase,
     BackupKdfParams kdfParams = BackupKdfParams.standard,
   }) async {
-    if (passphrase.isEmpty) {
+    if (passphrase.trim().isEmpty) {
       throw ArgumentError.value(
-        passphrase,
+        '',
         'passphrase',
-        'Backup passphrase must not be empty.',
+        'Backup passphrase must not be empty or whitespace-only.',
       );
+    }
+
+    final kdfError = kdfParams.validateError(forEncode: true);
+    if (kdfError != null) {
+      throw ArgumentError.value(kdfParams, 'kdfParams', kdfError);
     }
 
     final salt = PetalCrypto.randomBytes(saltLengthBytes);
@@ -157,7 +211,9 @@ class BackupArchiveCodec {
       params: kdfParams,
     );
 
-    final plaintextBytes = utf8.encode(jsonEncode(data.toMap()));
+    final plaintextBytes = utf8.encode(
+      jsonEncode(data.toMap(), toEncodable: _encodeCustomTimestamp),
+    );
     final secretBox = await _aesGcm.encrypt(
       plaintextBytes,
       secretKey: key,
@@ -189,7 +245,8 @@ class BackupArchiveCodec {
   /// Decrypts and validates a `.petalbackup` file using [passphrase].
   ///
   /// Throws [FormatException] for malformed/non-backup files and
-  /// [BackupDecryptionException] for an incorrect passphrase or tampered data.
+  /// [BackupDecryptionException] for an empty/incorrect passphrase or tampered
+  /// data.
   static Future<BackupArchiveData> decode({
     required Uint8List bytes,
     required String passphrase,
@@ -230,20 +287,22 @@ class BackupArchiveCodec {
     final rawCiphertext = envelope['ciphertext'];
 
     if (memoryKiB is! int ||
-        memoryKiB <= 0 ||
         iterations is! int ||
-        iterations <= 0 ||
         parallelism is! int ||
-        parallelism <= 0 ||
         rawSalt is! String ||
         rawNonce is! String ||
         rawCiphertext is! String) {
       throw const FormatException('Backup archive header is malformed.');
     }
 
-    // Guard against maliciously huge Argon2id parameters causing OOM/DoS
-    if (memoryKiB > 512 * 1024 || iterations > 100 || parallelism > 16) {
-      throw const FormatException('Backup KDF parameters exceed safe bounds.');
+    final params = BackupKdfParams(
+      memoryKiB: memoryKiB,
+      iterations: iterations,
+      parallelism: parallelism,
+    );
+    final kdfError = params.validateError();
+    if (kdfError != null) {
+      throw FormatException(kdfError);
     }
 
     final Uint8List salt;
@@ -263,11 +322,12 @@ class BackupArchiveCodec {
       throw const FormatException('Backup archive is truncated or corrupted.');
     }
 
-    final params = BackupKdfParams(
-      memoryKiB: memoryKiB,
-      iterations: iterations,
-      parallelism: parallelism,
-    );
+    if (passphrase.isEmpty) {
+      throw const BackupDecryptionException(
+        'Backup passphrase must not be empty.',
+      );
+    }
+
     final key = await _deriveKey(
       passphrase: passphrase,
       salt: salt,
@@ -310,6 +370,22 @@ class BackupArchiveCodec {
         'Decrypted backup payload is not valid JSON.',
       );
     }
+  }
+
+  static Object? _encodeCustomTimestamp(Object? object) {
+    if (object is DateTime) {
+      return object.toUtc().toIso8601String();
+    }
+    // Support Firestore Timestamp-like objects if Observation.timestampSerializer
+    // is overridden by a platform adapter.
+    try {
+      final dynamic dynamicObj = object;
+      final dynamic converted = dynamicObj.toDate();
+      if (converted is DateTime) {
+        return converted.toUtc().toIso8601String();
+      }
+    } catch (_) {}
+    throw JsonUnsupportedObjectError(object);
   }
 
   static Future<SecretKey> _deriveKey({

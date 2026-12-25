@@ -346,8 +346,39 @@ void main() {
     );
 
     test(
-      'supports opaque UUID cycle IDs via cycleIdBuilder and preserveCycleIdentifier',
+      'supports opaque UUID cycle IDs and preserves dailyEntries on replacement and startDate collisions',
       () {
+        final obsJuly1 = Observation(
+          id: 'obs-jul-1',
+          timestamp: DateTime(2026, 7, 1, 9, 0),
+          sensation: Sensation.dry,
+          stretch: Stretch.none,
+          colors: const [],
+          consistencies: const [],
+          bleeding: Bleeding.heavy,
+          userId: 'u1',
+        );
+        final obsJuly5 = Observation(
+          id: 'obs-jul-5',
+          timestamp: DateTime(2026, 7, 5, 18, 0),
+          sensation: Sensation.wet,
+          stretch: Stretch.stretchy,
+          colors: const [MucusColor.clear],
+          consistencies: const [Consistency.lubricative],
+          bleeding: Bleeding.none,
+          userId: 'u1',
+        );
+        final obsAug2 = Observation(
+          id: 'obs-aug-2',
+          timestamp: DateTime(2026, 8, 2, 10, 0),
+          sensation: Sensation.dry,
+          stretch: Stretch.none,
+          colors: const [],
+          consistencies: const [],
+          bleeding: Bleeding.moderate,
+          userId: 'u1',
+        );
+
         final startPlan = CycleCoordinator.planStartNewCycle(
           existingCycles: const [],
           startDate: DateTime(2026, 7, 1),
@@ -357,22 +388,40 @@ void main() {
         expect(startPlan.cyclesToUpsert.single.id, 'uuid-cycle-1');
         expect(startPlan.cycleIdentifiersToDelete, isEmpty);
 
-        // Starting another cycle on the exact same startDate replaces old UUID cleanly
+        // Populate observations and manualPeakDate on uuid-cycle-1
+        var cycle1 = CycleCoordinator.applyObservationToCycle(
+          targetCycle: startPlan.cyclesToUpsert.single,
+          observation: obsJuly1,
+        ).updatedCycle;
+        cycle1 = CycleCoordinator.applyObservationToCycle(
+          targetCycle: cycle1,
+          observation: obsJuly5,
+        ).updatedCycle;
+        cycle1 = CycleCoordinator.recalculateCycleWithManualPeakDate(
+          targetCycle: cycle1,
+          manualPeakDate: DateTime(2026, 7, 5),
+        );
+
+        // Starting another cycle on the exact same startDate replaces old UUID
+        // cleanly WITHOUT losing any dailyEntries or manualPeakDate
         final duplicateStartPlan = CycleCoordinator.planStartNewCycle(
-          existingCycles: startPlan.cyclesToUpsert,
+          existingCycles: [cycle1],
           startDate: DateTime(2026, 7, 1),
           basicInfertilePatternCodes: const ['8C'],
           cycleIdBuilder: (_) => 'uuid-cycle-1-replacement',
         );
-        expect(
-          duplicateStartPlan.cyclesToUpsert.single.id,
-          'uuid-cycle-1-replacement',
-        );
+        final replaced = duplicateStartPlan.cyclesToUpsert.single;
+        expect(replaced.id, 'uuid-cycle-1-replacement');
         expect(duplicateStartPlan.cycleIdentifiersToDelete, ['uuid-cycle-1']);
+        expect(
+          replaced.dailyEntries.keys,
+          containsAll(['2026-07-01', '2026-07-05']),
+        );
+        expect(replaced.manualPeakDate, DateTime(2026, 7, 5));
 
         // Updating startDate with preserveCycleIdentifier keeps the same UUID
         final moveStartPlan = CycleCoordinator.planUpdateCycleStartDate(
-          existingCycles: duplicateStartPlan.cyclesToUpsert,
+          existingCycles: [replaced],
           cycleIdentifier: 'uuid-cycle-1-replacement',
           newStartDate: DateTime(2026, 7, 3),
           preserveCycleIdentifier: true,
@@ -386,17 +435,32 @@ void main() {
           DateTime(2026, 7, 3),
         );
         expect(moveStartPlan.cycleIdentifiersToDelete, isEmpty);
+        expect(
+          moveStartPlan.cyclesToUpsert.single.dailyEntries.keys,
+          contains('2026-07-05'),
+        );
 
-        // Moving startDate onto another cycle's startDate deletes the collided cycle
-        final withSecond = CycleCoordinator.planStartNewCycle(
+        // Add a second UUID cycle with its own observation
+        final withSecondPlan = CycleCoordinator.planStartNewCycle(
           existingCycles: moveStartPlan.cyclesToUpsert,
           startDate: DateTime(2026, 8, 1),
           basicInfertilePatternCodes: const ['6C'],
           cycleIdBuilder: (_) => 'uuid-cycle-2',
-        ).cyclesToUpsert;
+        );
+        final cycle1AfterSecond = withSecondPlan.cyclesToUpsert.firstWhere(
+          (c) => c.id == 'uuid-cycle-1-replacement',
+        );
+        final cycle2Populated = CycleCoordinator.applyObservationToCycle(
+          targetCycle: withSecondPlan.cyclesToUpsert.firstWhere(
+            (c) => c.id == 'uuid-cycle-2',
+          ),
+          observation: obsAug2,
+        ).updatedCycle;
 
+        // Moving cycle2's startDate onto cycle1's startDate (preserveCycleIdentifier: true)
+        // deletes cycle1 AND merges cycle1's dailyEntries so zero observations are lost
         final collidePlan = CycleCoordinator.planUpdateCycleStartDate(
-          existingCycles: withSecond,
+          existingCycles: [cycle1AfterSecond, cycle2Populated],
           cycleIdentifier: 'uuid-cycle-2',
           newStartDate: DateTime(2026, 7, 3),
           preserveCycleIdentifier: true,
@@ -405,6 +469,66 @@ void main() {
         expect(collidePlan.cycleIdentifiersToDelete, [
           'uuid-cycle-1-replacement',
         ]);
+        expect(
+          collidePlan.cyclesToUpsert.single.dailyEntries.keys,
+          containsAll(['2026-07-05', '2026-08-02']),
+        );
+
+        // Also verify legacy date-keyed collision (preserveCycleIdentifier: false) preserves collided observations
+        final legacyC1 = Cycle(
+          id: '2026-09-01',
+          startDate: DateTime(2026, 9, 1),
+          dailyEntries: {
+            '2026-09-04': CreightonLogic.resolveDailyEntry(
+              date: DateTime(2026, 9, 4),
+              observations: [
+                Observation(
+                  id: 'legacy-obs-1',
+                  timestamp: DateTime(2026, 9, 4, 8, 0),
+                  sensation: Sensation.damp,
+                  stretch: Stretch.none,
+                  colors: const [],
+                  consistencies: const [],
+                  bleeding: Bleeding.none,
+                  userId: 'u1',
+                ),
+              ],
+            ),
+          },
+        );
+        final legacyC2 = Cycle(
+          id: '2026-09-20',
+          startDate: DateTime(2026, 9, 20),
+          dailyEntries: {
+            '2026-09-21': CreightonLogic.resolveDailyEntry(
+              date: DateTime(2026, 9, 21),
+              observations: [
+                Observation(
+                  id: 'legacy-obs-2',
+                  timestamp: DateTime(2026, 9, 21, 9, 0),
+                  sensation: Sensation.dry,
+                  stretch: Stretch.none,
+                  colors: const [],
+                  consistencies: const [],
+                  bleeding: Bleeding.light,
+                  userId: 'u1',
+                ),
+              ],
+            ),
+          },
+        );
+        final legacyCollide = CycleCoordinator.planUpdateCycleStartDate(
+          existingCycles: [legacyC1, legacyC2],
+          cycleIdentifier: '2026-09-20',
+          newStartDate: DateTime(2026, 9, 1),
+          preserveCycleIdentifier: false,
+        );
+        expect(legacyCollide.cyclesToUpsert.single.id, '2026-09-01');
+        expect(legacyCollide.cycleIdentifiersToDelete, ['2026-09-20']);
+        expect(
+          legacyCollide.cyclesToUpsert.single.dailyEntries.keys,
+          containsAll(['2026-09-04', '2026-09-21']),
+        );
       },
     );
   });
