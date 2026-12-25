@@ -92,6 +92,7 @@ mixin _FirebaseAuthUserOps on _FirebaseDatabaseServiceBase {
 
   @override
   Future<void> signOut() async {
+    clearEncryptionCaches();
     await _auth.signOut();
     if (!kIsWeb) {
       await _googleSignIn.signOut();
@@ -99,6 +100,7 @@ mixin _FirebaseAuthUserOps on _FirebaseDatabaseServiceBase {
     _cachedChartId = null;
     _cachedRole = null;
     _cachedPreferencesByChart.clear();
+    clearEncryptionCaches();
   }
 
   @override

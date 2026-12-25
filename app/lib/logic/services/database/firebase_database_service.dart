@@ -7,6 +7,8 @@ import 'package:flutter/foundation.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 
 import '../../app_config.dart';
+import '../security/key_manager_service.dart';
+import '../security/key_store_service.dart';
 import '../services.dart';
 import 'database_helpers.dart';
 import 'database_service_interface.dart';
@@ -17,6 +19,7 @@ export 'database_helpers.dart'
 
 part 'firebase/firebase_auth_user_ops.dart';
 part 'firebase/firebase_chart_ops.dart';
+part 'firebase/firebase_crypto_ops.dart';
 part 'firebase/firebase_cycle_ops.dart';
 part 'firebase/firebase_supplement_ops.dart';
 
@@ -24,6 +27,8 @@ abstract class _FirebaseDatabaseServiceBase implements DatabaseService {
   final FirebaseAuth? _authInstance;
   final FirebaseFirestore? _dbInstance;
   final GoogleSignIn? _googleSignInInstance;
+  final KeyManagerService? _keyManagerInstance;
+  final KeyStoreService? _keyStoreInstance;
   bool _googleSignInInitialized = false;
 
   FirebaseAuth get _auth => _authInstance ?? FirebaseAuth.instance;
@@ -31,10 +36,19 @@ abstract class _FirebaseDatabaseServiceBase implements DatabaseService {
   FirebaseFirestore get firestore => _db;
   GoogleSignIn get _googleSignIn =>
       _googleSignInInstance ?? GoogleSignIn.instance;
+  KeyManagerService get _keyManager =>
+      _keyManagerInstance ?? Services.keyManager;
+  KeyStoreService get _keyStore => _keyStoreInstance ?? Services.keyStore;
 
   String? _cachedChartId;
   String? _cachedRole;
+  String? _lastAuthUid;
+  int _cacheGeneration = 0;
   final Map<String, NotificationPreferences> _cachedPreferencesByChart = {};
+  final Map<String, StoredChartKey> _cachedChartKeys = {};
+  final Map<String, int?> _cachedChartEncryptionVersions = {};
+  final Map<String, List<Cycle>> _cachedCyclesByChart = {};
+  final Map<String, int> _activeCycleStreamCounts = {};
   final StreamController<User?> _authController =
       StreamController<User?>.broadcast();
 
@@ -42,15 +56,48 @@ abstract class _FirebaseDatabaseServiceBase implements DatabaseService {
     FirebaseAuth? auth,
     FirebaseFirestore? db,
     GoogleSignIn? googleSignIn,
+    KeyManagerService? keyManager,
+    KeyStoreService? keyStore,
   }) : _authInstance = auth,
        _dbInstance = db,
-       _googleSignInInstance = googleSignIn;
+       _googleSignInInstance = googleSignIn,
+       _keyManagerInstance = keyManager,
+       _keyStoreInstance = keyStore;
+
+  /// Clears all in-memory chart encryption keys and decrypted cycle caches and
+  /// advances the cache generation so in-flight async operations cannot
+  /// repopulate stale state after sign-out or key lock.
+  void clearEncryptionCaches() {
+    _cacheGeneration++;
+    _cachedChartKeys.clear();
+    _cachedChartEncryptionVersions.clear();
+    _cachedCyclesByChart.clear();
+  }
+
+  /// Evicts all in-memory and device-persisted caches for a single [chartId]
+  /// (e.g. on chart deletion, leaving a chart, or losing chart access).
+  void _evictChartCaches(String chartId) {
+    _cacheGeneration++;
+    _cachedPreferencesByChart.remove(chartId);
+    _cachedChartKeys.remove(chartId);
+    _cachedChartEncryptionVersions.remove(chartId);
+    _cachedCyclesByChart.remove(chartId);
+    unawaited(
+      _keyStore.deleteChartKey(chartId).catchError((Object e) {
+        Services.logger.warning(
+          'Failed to delete cached chart key on chart eviction',
+          category: 'security',
+          error: e,
+        );
+      }),
+    );
+  }
 
   Future<void> _handleChartAccessLost(String chartId) async {
     final user = currentUser;
+    _evictChartCaches(chartId);
     if (user != null && _cachedChartId == chartId) {
       _cachedChartId = null;
-      _cachedPreferencesByChart.remove(chartId);
       try {
         await _db.collection('users').doc(user.uid).set({
           'chartId': null,
@@ -70,7 +117,7 @@ abstract class _FirebaseDatabaseServiceBase implements DatabaseService {
     if (_cachedChartId == chartId) {
       _cachedChartId = null;
     }
-    _cachedPreferencesByChart.remove(chartId);
+    _evictChartCaches(chartId);
     try {
       await _db.collection('users').doc(uid).set({
         'chartId': null,
@@ -189,19 +236,35 @@ abstract class _FirebaseDatabaseServiceBase implements DatabaseService {
 
 class FirebaseDatabaseService extends _FirebaseDatabaseServiceBase
     with
+        _FirebaseCryptoOps,
         _FirebaseAuthUserOps,
         _FirebaseChartOps,
         _FirebaseCycleOps,
         _FirebaseSupplementOps {
-  FirebaseDatabaseService({super.auth, super.db, super.googleSignIn}) {
+  FirebaseDatabaseService({
+    super.auth,
+    super.db,
+    super.googleSignIn,
+    super.keyManager,
+    super.keyStore,
+  }) {
     try {
+      _lastAuthUid = _auth.currentUser?.uid;
       _auth.authStateChanges().listen((user) async {
+        final previousUid = _lastAuthUid;
+        _lastAuthUid = user?.uid;
         if (user != null) {
+          if (previousUid != null && previousUid != user.uid) {
+            _cachedRole = null;
+            _cachedPreferencesByChart.clear();
+            clearEncryptionCaches();
+          }
           _cachedChartId = await _fetchChartId(user.uid);
         } else {
           _cachedChartId = null;
           _cachedRole = null;
           _cachedPreferencesByChart.clear();
+          clearEncryptionCaches();
         }
         _authController.add(user);
       });
@@ -216,6 +279,14 @@ class FirebaseDatabaseService extends _FirebaseDatabaseServiceBase
 
   @visibleForTesting
   set cachedRole(String? role) => _cachedRole = role;
+
+  @visibleForTesting
+  Map<String, List<Cycle>> get cachedCyclesByChart =>
+      Map.unmodifiable(_cachedCyclesByChart);
+
+  @visibleForTesting
+  bool hasCachedChartKey(String chartId) =>
+      _cachedChartKeys.containsKey(chartId);
 
   @visibleForTesting
   Future<void> reallocateAndRecalculate(String chartId) =>

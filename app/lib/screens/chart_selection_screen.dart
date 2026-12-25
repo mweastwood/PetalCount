@@ -134,9 +134,107 @@ class _ChartSelectionScreenState extends State<ChartSelectionScreen> {
     }
   }
 
+  String _resolveChartTitle({
+    required Map<String, dynamic> chart,
+    required String currentUserUid,
+    required String currentUserEmail,
+  }) {
+    final isEncrypted =
+        chart['isEncrypted'] == true || chart['encryptionVersion'] != null;
+    if (isEncrypted) {
+      if (chart['needsPairing'] == true) {
+        return (chart['displayTitle'] as String?) ??
+            'Encrypted Chart (Pairing Needed)';
+      }
+      if (chart['decryptionError'] == true) {
+        return (chart['displayTitle'] as String?) ?? 'Encrypted Chart (Locked)';
+      }
+
+      final metadata = ChartMetadata.fromMap({
+        'chartName': chart['chartName'],
+        'collaboratorLabels': chart['collaboratorLabels'],
+      });
+      final partners = metadata.partnerLabelsFor(
+        currentUserId: currentUserUid,
+        currentUserEmail: currentUserEmail,
+      );
+      if (metadata.chartName != null && metadata.chartName!.isNotEmpty) {
+        return partners.isEmpty
+            ? metadata.chartName!
+            : '${metadata.chartName!} (${partners.join(", ")})';
+      }
+      return partners.isEmpty
+          ? 'My Solo Chart'
+          : 'Shared with: ${partners.join(", ")}';
+    }
+
+    final emails = DatabaseHelpers.parseChartEmails(chart['emails']);
+    final partners = emails.where((e) => e != currentUserEmail).toList();
+    return partners.isEmpty
+        ? 'My Solo Chart'
+        : 'Shared with: ${partners.join(", ")}';
+  }
+
+  Widget _buildEncryptionStatusBadge({
+    required ThemeData theme,
+    required String chartId,
+    required bool needsPairing,
+    required bool hasDecryptionError,
+  }) {
+    final IconData icon;
+    final String label;
+    final Color backgroundColor;
+    final Color foregroundColor;
+    final Key badgeKey;
+
+    if (needsPairing) {
+      icon = Icons.vpn_key_outlined;
+      label = 'Needs pairing';
+      backgroundColor = theme.colorScheme.tertiaryContainer;
+      foregroundColor = theme.colorScheme.onTertiaryContainer;
+      badgeKey = Key('chart_needs_pairing_badge_$chartId');
+    } else if (hasDecryptionError) {
+      icon = Icons.lock_outline;
+      label = 'Locked';
+      backgroundColor = theme.colorScheme.errorContainer;
+      foregroundColor = theme.colorScheme.onErrorContainer;
+      badgeKey = Key('chart_locked_badge_$chartId');
+    } else {
+      icon = Icons.lock;
+      label = 'End-to-end encrypted';
+      backgroundColor = theme.colorScheme.primaryContainer;
+      foregroundColor = theme.colorScheme.onPrimaryContainer;
+      badgeKey = Key('chart_encrypted_badge_$chartId');
+    }
+
+    return Container(
+      key: badgeKey,
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(
+        color: backgroundColor,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 12, color: foregroundColor),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: foregroundColor,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final currentUserUid = Services.db.currentUser?.uid ?? '';
     final currentUserEmail = Services.db.currentUser?.email ?? '';
     final currentChartId = Services.db.currentChartId;
 
@@ -194,16 +292,18 @@ class _ChartSelectionScreenState extends State<ChartSelectionScreen> {
                       final chart = charts[index];
                       final chartId = chart['id'] as String;
                       final isActive = currentChartId == chartId;
+                      final isEncrypted =
+                          chart['isEncrypted'] == true ||
+                          chart['encryptionVersion'] != null;
+                      final needsPairing = chart['needsPairing'] == true;
+                      final hasDecryptionError =
+                          chart['decryptionError'] == true;
 
-                      final emails = DatabaseHelpers.parseChartEmails(
-                        chart['emails'],
+                      final titleText = _resolveChartTitle(
+                        chart: chart,
+                        currentUserUid: currentUserUid,
+                        currentUserEmail: currentUserEmail,
                       );
-                      final partners = emails
-                          .where((e) => e != currentUserEmail)
-                          .toList();
-                      final titleText = partners.isEmpty
-                          ? 'My Solo Chart'
-                          : 'Shared with: ${partners.join(", ")}';
 
                       return Card(
                         margin: const EdgeInsets.only(bottom: 8.0),
@@ -221,7 +321,22 @@ class _ChartSelectionScreenState extends State<ChartSelectionScreen> {
                             titleText,
                             style: const TextStyle(fontWeight: FontWeight.bold),
                           ),
-                          subtitle: Text('Chart ID: $chartId'),
+                          subtitle: isEncrypted
+                              ? Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text('Chart ID: $chartId'),
+                                    const SizedBox(height: 4),
+                                    _buildEncryptionStatusBadge(
+                                      theme: theme,
+                                      chartId: chartId,
+                                      needsPairing: needsPairing,
+                                      hasDecryptionError: hasDecryptionError,
+                                    ),
+                                  ],
+                                )
+                              : Text('Chart ID: $chartId'),
                           trailing: isActive
                               ? Icon(
                                   Icons.check_circle,

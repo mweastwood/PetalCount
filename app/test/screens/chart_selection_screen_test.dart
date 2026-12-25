@@ -632,4 +632,102 @@ void main() {
       },
     );
   });
+
+  group('Group E: End-to-End Encrypted Charts & Badges', () {
+    testWidgets(
+      'renders decrypted collaborator labels and encrypted badge for E2EE charts',
+      (WidgetTester tester) async {
+        testDb.currentChartIdOverride = 'enc_shared';
+        testDb.availableChartsToReturn = [
+          {
+            'id': 'enc_solo',
+            'encryptionVersion': 1,
+            'isEncrypted': true,
+            'needsPairing': false,
+            'collaboratorLabels': {'user_1': 'user@example.com'},
+          },
+          {
+            'id': 'enc_shared',
+            'encryptionVersion': 1,
+            'isEncrypted': true,
+            'needsPairing': false,
+            'collaboratorLabels': {
+              'user_1': 'user@example.com',
+              'user_2': 'spouse@example.com',
+            },
+          },
+          {
+            'id': 'enc_named',
+            'encryptionVersion': 1,
+            'isEncrypted': true,
+            'needsPairing': false,
+            'chartName': 'Family Chart',
+            'collaboratorLabels': {
+              'user_1': 'user@example.com',
+              'user_2': 'spouse@example.com',
+            },
+          },
+        ];
+
+        await tester.pumpWidget(buildTestApp());
+        await tester.pumpAndSettle();
+
+        expect(find.text('My Solo Chart'), findsOneWidget);
+        expect(find.text('Shared with: spouse@example.com'), findsOneWidget);
+        expect(find.text('Family Chart (spouse@example.com)'), findsOneWidget);
+        expect(
+          find.byKey(const Key('chart_encrypted_badge_enc_solo')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('chart_encrypted_badge_enc_shared')),
+          findsOneWidget,
+        );
+        expect(find.text('End-to-end encrypted'), findsNWidgets(3));
+      },
+    );
+
+    testWidgets(
+      'renders Needs pairing badge and Locked badge when encrypted chart cannot be decrypted',
+      (WidgetTester tester) async {
+        testDb.currentChartIdOverride = null;
+        testDb.availableChartsToReturn = [
+          {
+            'id': 'enc_unpaired',
+            'encryptionVersion': 1,
+            'isEncrypted': true,
+            'needsPairing': true,
+            'displayTitle': 'Encrypted Chart (Pairing Needed)',
+            'collaboratorLabels': const <String, String>{},
+          },
+          {
+            'id': 'enc_locked',
+            'encryptionVersion': 1,
+            'isEncrypted': true,
+            'needsPairing': false,
+            'decryptionError': true,
+            'displayTitle': 'Encrypted Chart (Locked)',
+            'collaboratorLabels': const <String, String>{},
+          },
+        ];
+
+        await tester.pumpWidget(buildTestApp());
+        await tester.pumpAndSettle();
+
+        expect(find.text('Encrypted Chart (Pairing Needed)'), findsOneWidget);
+        expect(
+          find.byKey(const Key('chart_needs_pairing_badge_enc_unpaired')),
+          findsOneWidget,
+        );
+        expect(find.text('Needs pairing'), findsOneWidget);
+
+        expect(find.text('Encrypted Chart (Locked)'), findsOneWidget);
+        expect(
+          find.byKey(const Key('chart_locked_badge_enc_locked')),
+          findsOneWidget,
+        );
+        expect(find.text('Locked'), findsOneWidget);
+      },
+    );
+  });
 }

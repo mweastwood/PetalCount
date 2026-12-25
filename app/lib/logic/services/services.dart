@@ -232,6 +232,9 @@ class Services {
   static Future<void> signOut() async {
     try {
       keyManager.lock();
+      if (db is FirebaseDatabaseService) {
+        (db as FirebaseDatabaseService).clearEncryptionCaches();
+      }
       await clearCloudKeysTracked();
     } catch (e, st) {
       logger.error(

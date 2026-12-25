@@ -1,10 +1,13 @@
 part of '../firebase_database_service.dart';
 
-mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase {
+mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase, _FirebaseCryptoOps {
   @override
   Future<void> createChart() async {
     final user = currentUser;
     if (user == null) return;
+
+    final umk = _requireUnlockedUmk(user.uid);
+    final generation = _cacheGeneration;
 
     final chartRef = _db.collection('charts').doc();
     final chartId = chartRef.id;
@@ -23,17 +26,59 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase {
       );
     }
 
+    final chartKey = await PetalCrypto.generateRandomKey();
+    final keyId = PetalCrypto.generateOpaqueDocId();
+    final storedChartKey = StoredChartKey(keyId: keyId, key: chartKey);
+
+    final wrappedKey = await PetalCrypto.wrapKey(
+      keyToWrap: chartKey,
+      wrappingKey: umk,
+      wrappingKeyId: _FirebaseCryptoOps._umkWrappingKeyId,
+      context: _FirebaseCryptoOps.chartKeyWrapContext(
+        chartId: chartId,
+        userId: user.uid,
+        keyId: keyId,
+      ),
+    );
+
+    final normalizedEmail = user.email?.trim() ?? '';
+    final metadata = ChartMetadata(
+      collaboratorLabels: {
+        if (normalizedEmail.isNotEmpty) user.uid: normalizedEmail,
+      },
+    );
+    final metadataEnvelope = await _encryptChartMetadata(
+      chartId: chartId,
+      metadata: metadata,
+      storedChartKey: storedChartKey,
+    );
+
     await chartRef.set({
       'id': chartId,
       'userIds': [user.uid],
-      'emails': [
-        if (user.email != null && user.email!.trim().isNotEmpty) user.email!,
-      ],
+      'encryptionVersion': EncryptedEnvelope.currentVersion,
+      'encryptionState': 'active',
+      'keyId': keyId,
+      'wrappedKeys': {user.uid: wrappedKey.toMap()},
+      'metadataCiphertext': metadataEnvelope.toMap(),
       'reminderEnabled': true,
       if (userTimezone != null && userTimezone.isNotEmpty)
         'timezone': userTimezone,
       'createdAt': FieldValue.serverTimestamp(),
     });
+
+    if (generation == _cacheGeneration && currentUser?.uid == user.uid) {
+      _cachedChartKeys[chartId] = storedChartKey;
+      _cachedChartEncryptionVersions[chartId] =
+          EncryptedEnvelope.currentVersion;
+      await _persistChartKeyBestEffort(
+        chartId: chartId,
+        keyId: keyId,
+        key: chartKey,
+        generation: generation,
+        uid: user.uid,
+      );
+    }
 
     await _db.collection('users').doc(user.uid).set({
       'chartId': chartId,
@@ -41,8 +86,10 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase {
       'email': user.email ?? '',
     }, SetOptions(merge: true));
 
-    _cachedChartId = chartId;
-    _authController.add(user);
+    if (generation == _cacheGeneration && currentUser?.uid == user.uid) {
+      _cachedChartId = chartId;
+      _authController.add(user);
+    }
   }
 
   @override
@@ -53,6 +100,18 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase {
       throw Exception("No active session or chart found.");
     }
 
+    Object? chartEncryptionVersion;
+    try {
+      final chartSnap = await _db.collection('charts').doc(chartId).get();
+      chartEncryptionVersion = chartSnap.data()?['encryptionVersion'];
+    } catch (e) {
+      Services.logger.warning(
+        'Error reading chart encryptionVersion on invitePartner',
+        category: 'chart',
+        error: e,
+      );
+    }
+
     final cleanEmail = partnerEmail.trim().toLowerCase();
 
     // Create an invitation in the invitations collection
@@ -61,6 +120,7 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase {
       'senderUid': user.uid,
       'senderEmail': user.email,
       'chartId': chartId,
+      'chartEncryptionVersion': ?chartEncryptionVersion,
       'status': 'pending',
       'createdAt': FieldValue.serverTimestamp(),
     });
@@ -137,13 +197,14 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase {
 
     final data = doc.data()!;
     final chartId = data['chartId'] as String;
+    final isEncryptedChart = data['chartEncryptionVersion'] != null;
 
-    // Join the chart
+    // Join the chart without leaking plaintext emails onto encrypted charts.
     final chartRef = _db.collection('charts').doc(chartId);
     final updates = <String, dynamic>{
       'userIds': FieldValue.arrayUnion([user.uid]),
     };
-    if (user.email != null && user.email!.isNotEmpty) {
+    if (!isEncryptedChart && user.email != null && user.email!.isNotEmpty) {
       updates['emails'] = FieldValue.arrayUnion([user.email]);
     }
     await chartRef.update(updates);
@@ -186,6 +247,63 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase {
     _authController.add(user);
   }
 
+  Future<Map<String, dynamic>> _hydrateAvailableChartDoc(
+    QueryDocumentSnapshot<Map<String, dynamic>> doc,
+  ) async {
+    final raw = Map<String, dynamic>.from(doc.data());
+    final chartId = (raw['id'] as String?) ?? doc.id;
+    raw['id'] = chartId;
+
+    if (raw['encryptionVersion'] == null) {
+      return raw;
+    }
+
+    raw['isEncrypted'] = true;
+
+    try {
+      final crypto = await _resolveChartCrypto(chartId, chartData: raw);
+      final metadata = await _decryptChartMetadata(
+        chartId: chartId,
+        rawMetadataCiphertext: raw['metadataCiphertext'],
+        crypto: crypto,
+      );
+      raw['needsPairing'] = false;
+      raw['decryptionError'] = false;
+      raw['chartName'] = metadata.chartName;
+      raw['collaboratorLabels'] = metadata.collaboratorLabels;
+    } on ChartEncryptionException catch (e) {
+      if (e.needsPairing) {
+        raw['needsPairing'] = true;
+        raw['decryptionError'] = false;
+        raw['displayTitle'] = 'Encrypted Chart (Pairing Needed)';
+        raw['collaboratorLabels'] = const <String, String>{};
+      } else {
+        Services.logger.warning(
+          'Unable to unlock encrypted chart metadata',
+          category: 'security',
+          metadata: {'chartId': chartId},
+        );
+        raw['needsPairing'] = false;
+        raw['decryptionError'] = true;
+        raw['displayTitle'] = 'Encrypted Chart (Locked)';
+        raw['collaboratorLabels'] = const <String, String>{};
+      }
+    } catch (e) {
+      Services.logger.warning(
+        'Failed to decrypt chart metadata',
+        category: 'security',
+        metadata: {'chartId': chartId},
+        error: e,
+      );
+      raw['needsPairing'] = false;
+      raw['decryptionError'] = true;
+      raw['displayTitle'] = 'Encrypted Chart (Locked)';
+      raw['collaboratorLabels'] = const <String, String>{};
+    }
+
+    return raw;
+  }
+
   @override
   Stream<List<Map<String, dynamic>>> streamAvailableCharts() {
     return _buildUserGatedStream<List<Map<String, dynamic>>>(
@@ -195,7 +313,13 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase {
           .collection('charts')
           .where('userIds', arrayContains: uid)
           .snapshots()
-          .map((snapshot) => snapshot.docs.map((doc) => doc.data()).toList()),
+          .asyncMap((snapshot) async {
+            final hydrated = <Map<String, dynamic>>[];
+            for (final doc in snapshot.docs) {
+              hydrated.add(await _hydrateAvailableChartDoc(doc));
+            }
+            return hydrated;
+          }),
     );
   }
 
@@ -256,7 +380,7 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase {
     toDelete.add(chartRef);
 
     await _deleteDocumentsInBatches(toDelete);
-    _cachedPreferencesByChart.remove(chartId);
+    _evictChartCaches(chartId);
 
     if (_cachedChartId == chartId) {
       await _db.collection('users').doc(user.uid).set({
@@ -279,10 +403,9 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase {
       final chartSnap = await transaction.get(chartRef);
       if (!chartSnap.exists) return;
 
-      final userIds = List<String>.from(chartSnap.data()?['userIds'] ?? []);
-      final emails = DatabaseHelpers.parseChartEmails(
-        chartSnap.data()?['emails'],
-      );
+      final chartData = chartSnap.data();
+      final userIds = List<String>.from(chartData?['userIds'] ?? []);
+      final isEncrypted = chartData?['encryptionVersion'] != null;
 
       if (userIds.length <= 1) {
         throw Exception(
@@ -291,18 +414,28 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase {
       }
 
       userIds.remove(user.uid);
-      final normalizedUserEmail = (user.email ?? '').trim().toLowerCase();
-      if (normalizedUserEmail.isNotEmpty) {
-        emails.removeWhere(
-          (emailEntry) =>
-              emailEntry.trim().toLowerCase() == normalizedUserEmail,
-        );
-      }
 
       if (userIds.isEmpty) {
         shouldDeleteAll = true;
         transaction.delete(chartRef);
+      } else if (isEncrypted) {
+        final updates = <String, dynamic>{'userIds': userIds};
+        final rawWrappedKeys = chartData?['wrappedKeys'];
+        if (rawWrappedKeys is Map) {
+          final updatedWrappedKeys = Map<String, dynamic>.from(rawWrappedKeys)
+            ..remove(user.uid);
+          updates['wrappedKeys'] = updatedWrappedKeys;
+        }
+        transaction.update(chartRef, updates);
       } else {
+        final emails = DatabaseHelpers.parseChartEmails(chartData?['emails']);
+        final normalizedUserEmail = (user.email ?? '').trim().toLowerCase();
+        if (normalizedUserEmail.isNotEmpty) {
+          emails.removeWhere(
+            (emailEntry) =>
+                emailEntry.trim().toLowerCase() == normalizedUserEmail,
+          );
+        }
         transaction.update(chartRef, {'userIds': userIds, 'emails': emails});
       }
     });
@@ -312,7 +445,7 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase {
       await _deleteDocumentsInBatches(toDelete);
     }
 
-    _cachedPreferencesByChart.remove(chartId);
+    _evictChartCaches(chartId);
 
     if (_cachedChartId == chartId) {
       await _db.collection('users').doc(user.uid).set({
