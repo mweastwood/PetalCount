@@ -36,6 +36,9 @@ void main() {
           '': 'ignored_empty_key',
           'uid_2': '   ',
           'uid_3': null,
+          'uid_4': {'nested': 'object'},
+          'uid_5': ['list_value'],
+          'uid_6': 123,
         },
       });
 

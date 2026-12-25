@@ -735,5 +735,621 @@ void main() {
         expect(service.cachedCyclesByChart, isEmpty);
       },
     );
+
+    test(
+      'keyManager.lock() proactively clears in-memory chart keys and cycle caches immediately',
+      () async {
+        await service.createChart();
+        final chartId = service.currentChartId!;
+        await service.startNewCycle(DateTime(2026, 9, 1), ['6C']);
+        await service.streamCycles().first;
+
+        expect(service.hasCachedChartKey(chartId), isTrue);
+        expect(service.cachedCyclesByChart.containsKey(chartId), isTrue);
+
+        // Lock without issuing any subsequent database calls.
+        keyManager.lock();
+
+        expect(service.hasCachedChartKey(chartId), isFalse);
+        expect(service.cachedCyclesByChart, isEmpty);
+      },
+    );
+  });
+
+  group('Round 2 Security & Concurrency Hardening', () {
+    test(
+      'migrating chart dual-reads mixed plaintext + encrypted docs, deduplicates supplementLogs preferring encrypted, and fails closed on writes (cold and warm cache)',
+      () async {
+        const chartId = 'migrating_chart_1';
+        final chartKey = await PetalCrypto.generateRandomKey();
+        final keyId = PetalCrypto.generateOpaqueDocId();
+        final umk = keyManager.cachedUserMasterKey!;
+        final wrapped = await PetalCrypto.wrapKey(
+          keyToWrap: chartKey,
+          wrappingKey: umk,
+          wrappingKeyId: 'umk:v1',
+          context: 'ck:$chartId:${currentUser.uid}:$keyId',
+        );
+
+        fakeDb.store['charts/$chartId'] = {
+          'id': chartId,
+          'userIds': [currentUser.uid],
+          'encryptionState': 'migrating',
+          'keyId': keyId,
+          'wrappedKeys': {currentUser.uid: wrapped.toMap()},
+        };
+
+        // Mix of legacy plaintext and already-migrated encrypted cycle docs.
+        final legacyCycle = Cycle(
+          id: '2026-08-01',
+          startDate: DateTime(2026, 8, 1),
+          bipCodes: const ['6C'],
+        );
+        final encCycleId = PetalCrypto.generateOpaqueDocId();
+        final encCycle = Cycle(
+          id: encCycleId,
+          startDate: DateTime(2026, 9, 1),
+          bipCodes: const ['8Y'],
+        );
+        final encCycleEnv = await PetalCrypto.encryptJsonMap(
+          plaintext: encCycle.toMap(),
+          key: chartKey,
+          keyId: keyId,
+          aad: PetalCrypto.buildDocumentAad(
+            chartId: chartId,
+            collection: 'cycles',
+            docId: encCycleId,
+          ),
+        );
+        fakeDb.store['charts/$chartId/cycles/2026-08-01'] = legacyCycle.toMap();
+        fakeDb.store['charts/$chartId/cycles/$encCycleId'] = encCycleEnv
+            .toMap();
+
+        // Both legacy plaintext and encrypted HMAC supplementLog for 2026-09-14.
+        const dateKey = '2026-09-14';
+        final opaqueLogId = await PetalCrypto.deriveOpaqueLogId(
+          chartKey: chartKey,
+          dateKey: dateKey,
+        );
+        final legacyLog = DailySupplementLog(
+          date: DateTime(2026, 9, 14),
+          takenDoses: const {
+            'legacy_supp': [SupplementTimeOfDay.morning],
+          },
+        );
+        final encLog = DailySupplementLog(
+          date: DateTime(2026, 9, 14),
+          takenDoses: const {
+            'enc_supp': [SupplementTimeOfDay.evening],
+          },
+        );
+        final encLogEnv = await PetalCrypto.encryptJsonMap(
+          plaintext: encLog.toMap(),
+          key: chartKey,
+          keyId: keyId,
+          aad: PetalCrypto.buildDocumentAad(
+            chartId: chartId,
+            collection: 'supplementLogs',
+            docId: opaqueLogId,
+          ),
+        );
+        fakeDb.store['charts/$chartId/supplementLogs/$dateKey'] = legacyLog
+            .toMap();
+        fakeDb.store['charts/$chartId/supplementLogs/$opaqueLogId'] = encLogEnv
+            .toMap();
+
+        service.cachedChartId = chartId;
+
+        // Cold-cache writes fail closed during migration.
+        await expectLater(
+          () => service.startNewCycle(DateTime(2026, 10, 1), ['6C']),
+          throwsA(isA<ChartEncryptionException>()),
+        );
+        await expectLater(
+          () => service.saveSupplement(
+            const SupplementItem(id: 's1', name: 'Magnesium'),
+          ),
+          throwsA(isA<ChartEncryptionException>()),
+        );
+        await expectLater(
+          () => service.logSupplementDose(
+            date: DateTime(2026, 9, 14),
+            supplementId: 's1',
+            timeOfDay: SupplementTimeOfDay.morning,
+            taken: true,
+          ),
+          throwsA(isA<ChartEncryptionException>()),
+        );
+
+        // Reads still dual-read both plaintext and encrypted docs cleanly.
+        final cycles = await service.streamCycles().first;
+        expect(cycles.length, equals(2));
+        expect(
+          cycles.map((c) => c.id),
+          containsAll(['2026-08-01', encCycleId]),
+        );
+
+        final logs = await service.streamDailySupplementLogs().first;
+        expect(
+          logs[dateKey]!.isTaken('enc_supp', SupplementTimeOfDay.evening),
+          isTrue,
+        );
+        expect(
+          logs[dateKey]!.isTaken('legacy_supp', SupplementTimeOfDay.morning),
+          isFalse,
+        );
+
+        // Warm-cache writes STILL fail closed (no cache-dependent drift).
+        await expectLater(
+          () => service.saveObservation(
+            date: DateTime(2026, 9, 2),
+            sensation: Sensation.dry,
+            stretch: Stretch.none,
+            colors: const [],
+            consistencies: const [],
+            bleeding: Bleeding.none,
+            bleedingColor: '',
+            painLevel: 0,
+            painTypes: const [],
+            comment: 'blocked',
+          ),
+          throwsA(isA<ChartEncryptionException>()),
+        );
+      },
+    );
+
+    test(
+      'key rotation on another device never downgrades subsequent cycle, supplement, or log writes to stale cached keyId',
+      () async {
+        await service.createChart();
+        final chartId = service.currentChartId!;
+        await service.startNewCycle(DateTime(2026, 9, 1), ['6C']);
+        final cycleId = (await service.streamCycles().first).first.id;
+
+        const suppId = '11111111-1111-4111-8111-111111111111';
+        await service.saveSupplement(
+          const SupplementItem(id: suppId, name: 'Folate', morningDose: 1),
+        );
+
+        final oldKeyId = fakeDb.store['charts/$chartId']!['keyId'] as String;
+
+        // Rotate chart key to newKeyId and re-encrypt cycle + supplement.
+        final newKey = await PetalCrypto.generateRandomKey();
+        final newKeyId = PetalCrypto.generateOpaqueDocId();
+        expect(newKeyId, isNot(equals(oldKeyId)));
+
+        final umk = keyManager.cachedUserMasterKey!;
+        final newWrapped = await PetalCrypto.wrapKey(
+          keyToWrap: newKey,
+          wrappingKey: umk,
+          wrappingKeyId: 'umk:v1',
+          context: 'ck:$chartId:${currentUser.uid}:$newKeyId',
+        );
+        final currentCycle = (await service.streamCycles().first).first;
+        final reEncryptedCycle = await PetalCrypto.encryptJsonMap(
+          plaintext: currentCycle.toMap(),
+          key: newKey,
+          keyId: newKeyId,
+          aad: PetalCrypto.buildDocumentAad(
+            chartId: chartId,
+            collection: 'cycles',
+            docId: cycleId,
+          ),
+        );
+        final reEncryptedSupp = await PetalCrypto.encryptJsonMap(
+          plaintext: const SupplementItem(
+            id: suppId,
+            name: 'Folate',
+            morningDose: 1,
+          ).toMap(),
+          key: newKey,
+          keyId: newKeyId,
+          aad: PetalCrypto.buildDocumentAad(
+            chartId: chartId,
+            collection: 'supplements',
+            docId: suppId,
+          ),
+        );
+
+        fakeDb.store['charts/$chartId'] = {
+          ...fakeDb.store['charts/$chartId']!,
+          'keyId': newKeyId,
+          'wrappedKeys': {currentUser.uid: newWrapped.toMap()},
+        };
+        fakeDb.store['charts/$chartId/cycles/$cycleId'] = reEncryptedCycle
+            .toMap();
+        fakeDb.store['charts/$chartId/supplements/$suppId'] = reEncryptedSupp
+            .toMap();
+
+        // Notice service still has oldKeyId in memory right now!
+        await service.updateBipCodes(cycleId, ['8Y']);
+        expect(
+          fakeDb.store['charts/$chartId/cycles/$cycleId']!['keyId'],
+          equals(newKeyId),
+        );
+
+        await service.updateManualPeakDate(cycleId, DateTime(2026, 9, 10));
+        expect(
+          fakeDb.store['charts/$chartId/cycles/$cycleId']!['keyId'],
+          equals(newKeyId),
+        );
+
+        await service.saveObservation(
+          date: DateTime(2026, 9, 5),
+          sensation: Sensation.dry,
+          stretch: Stretch.none,
+          colors: const [],
+          consistencies: const [],
+          bleeding: Bleeding.none,
+          bleedingColor: '',
+          painLevel: 0,
+          painTypes: const [],
+          comment: 'Post-rotation note',
+        );
+        expect(
+          fakeDb.store['charts/$chartId/cycles/$cycleId']!['keyId'],
+          equals(newKeyId),
+        );
+
+        final obsId = (await service.streamCycles().first)
+            .first
+            .dailyEntries['2026-09-05']!
+            .observations
+            .first
+            .id;
+        await service.deleteObservation(
+          cycleId: cycleId,
+          date: DateTime(2026, 9, 5),
+          observationId: obsId,
+        );
+        expect(
+          fakeDb.store['charts/$chartId/cycles/$cycleId']!['keyId'],
+          equals(newKeyId),
+        );
+
+        await service.saveSupplement(
+          const SupplementItem(
+            id: suppId,
+            name: 'Folate 800mcg',
+            morningDose: 1,
+          ),
+        );
+        expect(
+          fakeDb.store['charts/$chartId/supplements/$suppId']!['keyId'],
+          equals(newKeyId),
+        );
+
+        final logDate = DateTime(2026, 9, 15);
+        await service.logSupplementDose(
+          date: logDate,
+          supplementId: suppId,
+          timeOfDay: SupplementTimeOfDay.morning,
+          taken: true,
+        );
+        final expectedNewLogId = await PetalCrypto.deriveOpaqueLogId(
+          chartKey: newKey,
+          dateKey: logDate.dateKey,
+        );
+        expect(
+          fakeDb
+              .store['charts/$chartId/supplementLogs/$expectedNewLogId']?['keyId'],
+          equals(newKeyId),
+        );
+      },
+    );
+
+    test(
+      'all write paths fail closed when encryptionVersion is stripped from chart while encrypted docs exist',
+      () async {
+        await service.createChart();
+        final chartId = service.currentChartId!;
+        await service.startNewCycle(DateTime(2026, 9, 1), ['6C']);
+        final cycleId = (await service.streamCycles().first).first.id;
+        const suppId = '22222222-2222-4222-8222-222222222222';
+        await service.saveSupplement(
+          const SupplementItem(id: suppId, name: 'Iron', morningDose: 1),
+        );
+
+        // Strip all encryption fields from chart doc to simulate corruption/downgrade.
+        fakeDb.store['charts/$chartId'] = {
+          'id': chartId,
+          'userIds': [currentUser.uid],
+        };
+        service.clearEncryptionCaches();
+
+        await expectLater(
+          () => service.saveSupplement(
+            const SupplementItem(id: suppId, name: 'Plaintext overwrite'),
+          ),
+          throwsA(isA<ChartEncryptionException>()),
+        );
+        // Existing encrypted supplement doc must remain untouched ciphertext.
+        expect(
+          EncryptedEnvelope.isEncryptedDocument(
+            fakeDb.store['charts/$chartId/supplements/$suppId'],
+          ),
+          isTrue,
+        );
+
+        await expectLater(
+          () => service.startNewCycle(DateTime(2026, 10, 1), ['6C']),
+          throwsA(isA<ChartEncryptionException>()),
+        );
+        await expectLater(
+          () => service.updateCycleStartDate(cycleId, DateTime(2026, 9, 2)),
+          throwsA(isA<ChartEncryptionException>()),
+        );
+        await expectLater(
+          () => service.deleteCycle(cycleId),
+          throwsA(isA<ChartEncryptionException>()),
+        );
+        await expectLater(
+          () => service.mergeCycleWithPrevious(cycleId),
+          throwsA(isA<ChartEncryptionException>()),
+        );
+        await expectLater(
+          () => service.saveObservation(
+            date: DateTime(2026, 9, 3),
+            sensation: Sensation.dry,
+            stretch: Stretch.none,
+            colors: const [],
+            consistencies: const [],
+            bleeding: Bleeding.none,
+            bleedingColor: '',
+            painLevel: 0,
+            painTypes: const [],
+            comment: 'Should fail',
+          ),
+          throwsA(isA<ChartEncryptionException>()),
+        );
+      },
+    );
+
+    test(
+      'rejects mismatched HMAC supplementLog docId and isolates tampered docs without hiding valid siblings',
+      () async {
+        await service.createChart();
+        final chartId = service.currentChartId!;
+        final storedKey = (await keyStore.readChartKey(chartId))!;
+
+        // Seed 1 valid encrypted supplement log and 1 tampered HMAC-mismatched log.
+        await service.logSupplementDose(
+          date: DateTime(2026, 9, 14),
+          supplementId: 's1',
+          timeOfDay: SupplementTimeOfDay.morning,
+          taken: true,
+        );
+        const badDocId = 'wrong_opaque_doc_id';
+        final mismatchedEnv = await PetalCrypto.encryptJsonMap(
+          plaintext: DailySupplementLog(
+            date: DateTime(2026, 9, 20),
+            takenDoses: const {
+              's1': [SupplementTimeOfDay.evening],
+            },
+          ).toMap(),
+          key: storedKey.key,
+          keyId: storedKey.keyId,
+          aad: PetalCrypto.buildDocumentAad(
+            chartId: chartId,
+            collection: 'supplementLogs',
+            docId: badDocId,
+          ),
+        );
+        fakeDb.store['charts/$chartId/supplementLogs/$badDocId'] = mismatchedEnv
+            .toMap();
+
+        final logs = await service.streamDailySupplementLogs().first;
+        expect(logs.containsKey('2026-09-14'), isTrue);
+        expect(logs.containsKey('2026-09-20'), isFalse);
+
+        // Seed 1 valid supplement and 1 AAD-tampered supplement -> valid sibling still streams.
+        const validSuppId = '33333333-3333-4333-8333-333333333333';
+        await service.saveSupplement(
+          const SupplementItem(id: validSuppId, name: 'Zinc', morningDose: 1),
+        );
+        fakeDb.store['charts/$chartId/supplements/tampered-supp-id'] =
+            Map<String, dynamic>.from(
+              fakeDb.store['charts/$chartId/supplements/$validSuppId']!,
+            );
+
+        final supps = await service.streamSupplements().first;
+        expect(supps.length, equals(1));
+        expect(supps.first.id, equals(validSuppId));
+
+        // Unsupported encryptionVersion fails closed.
+        fakeDb.store['charts/future_chart'] = {
+          'id': 'future_chart',
+          'userIds': [currentUser.uid],
+          'encryptionVersion': 2,
+          'keyId': 'k1',
+          'wrappedKeys': {currentUser.uid: {}},
+        };
+        final charts = await service.streamAvailableCharts().first;
+        final futureChart = charts.firstWhere((c) => c['id'] == 'future_chart');
+        expect(futureChart['decryptionError'], isTrue);
+        expect(futureChart['displayTitle'], equals('Encrypted Chart (Locked)'));
+      },
+    );
+
+    test(
+      'legacy plaintext chart reads and writes plaintext seamlessly alongside an unlocked enforcing KeyManagerService',
+      () async {
+        const legacyId = 'legacy_plain_1';
+        fakeDb.store['charts/$legacyId'] = {
+          'id': legacyId,
+          'userIds': [currentUser.uid],
+          'emails': [currentUser.email],
+        };
+        service.cachedChartId = legacyId;
+
+        await service.startNewCycle(DateTime(2026, 9, 1), ['6C']);
+        expect(
+          fakeDb.store['charts/$legacyId/cycles/2026-09-01']?['startDate'],
+          equals('2026-09-01'),
+        );
+
+        await service.saveObservation(
+          date: DateTime(2026, 9, 2),
+          sensation: Sensation.dry,
+          stretch: Stretch.none,
+          colors: const [],
+          consistencies: const [],
+          bleeding: Bleeding.none,
+          bleedingColor: '',
+          painLevel: 0,
+          painTypes: const [],
+          comment: 'Legacy note',
+        );
+        final cycles = await service.streamCycles().first;
+        expect(
+          cycles.first.dailyEntries['2026-09-02']?.observations.first.comment,
+          equals('Legacy note'),
+        );
+
+        await service.saveSupplement(
+          const SupplementItem(id: 'legacy_supp', name: 'B6', morningDose: 1),
+        );
+        expect(
+          fakeDb.store['charts/$legacyId/supplements/legacy_supp']?['name'],
+          equals('B6'),
+        );
+
+        await service.logSupplementDose(
+          date: DateTime(2026, 9, 2),
+          supplementId: 'legacy_supp',
+          timeOfDay: SupplementTimeOfDay.morning,
+          taken: true,
+        );
+        expect(
+          fakeDb.store['charts/$legacyId/supplementLogs/2026-09-02']?['date'],
+          equals('2026-09-02'),
+        );
+      },
+    );
+
+    test(
+      'leaveChart removes departing user from encrypted metadataCiphertext.collaboratorLabels',
+      () async {
+        await service.createChart();
+        final chartId = service.currentChartId!;
+        final storedKey = (await keyStore.readChartKey(chartId))!;
+
+        // Add Bob to chart metadataCiphertext and userIds/wrappedKeys.
+        final bobStore = InMemoryKeyStoreService();
+        final bobKm = await _createUnlockedKeyManager(
+          userId: 'user_bob',
+          keyStore: bobStore,
+        );
+        addTearDown(() {
+          bobKm.dispose();
+          bobStore.dispose();
+        });
+        final bobWrap = await PetalCrypto.wrapKey(
+          keyToWrap: storedKey.key,
+          wrappingKey: bobKm.cachedUserMasterKey!,
+          wrappingKeyId: 'umk:v1',
+          context: 'ck:$chartId:user_bob:${storedKey.keyId}',
+        );
+        final sharedMetaEnv = await PetalCrypto.encryptJsonMap(
+          plaintext: const ChartMetadata(
+            collaboratorLabels: {
+              'user_alice': 'alice@example.com',
+              'user_bob': 'bob@example.com',
+            },
+          ).toMap(),
+          key: storedKey.key,
+          keyId: storedKey.keyId,
+          aad: PetalCrypto.buildDocumentAad(
+            chartId: chartId,
+            collection: 'charts',
+            docId: chartId,
+          ),
+        );
+
+        fakeDb.store['charts/$chartId'] = {
+          ...fakeDb.store['charts/$chartId']!,
+          'userIds': ['user_alice', 'user_bob'],
+          'wrappedKeys': {
+            ...Map<String, dynamic>.from(
+              fakeDb.store['charts/$chartId']!['wrappedKeys'] as Map,
+            ),
+            'user_bob': bobWrap.toMap(),
+          },
+          'metadataCiphertext': sharedMetaEnv.toMap(),
+        };
+
+        await service.leaveChart(chartId);
+
+        // Bob decrypts chart metadata and confirms Alice's label was removed.
+        final bobAuth = FakeFirebaseAuth(
+          currentUser: FakeUser(uid: 'user_bob', email: 'bob@example.com'),
+        );
+        final bobService = FirebaseDatabaseService(
+          auth: bobAuth,
+          db: fakeDb,
+          keyManager: bobKm,
+          keyStore: bobStore,
+        );
+        final bobCharts = await bobService.streamAvailableCharts().first;
+        expect(bobCharts.length, equals(1));
+        expect(
+          bobCharts.first['collaboratorLabels'],
+          equals({'user_bob': 'bob@example.com'}),
+        );
+      },
+    );
+
+    test(
+      'concurrent saveObservation calls on an empty encrypted chart serialize without creating duplicate UUID cycles',
+      () async {
+        await service.createChart();
+        final chartId = service.currentChartId!;
+
+        await Future.wait([
+          service.saveObservation(
+            date: DateTime(2026, 9, 1, 8, 0),
+            sensation: Sensation.dry,
+            stretch: Stretch.none,
+            colors: const [],
+            consistencies: const [],
+            bleeding: Bleeding.none,
+            bleedingColor: '',
+            painLevel: 0,
+            painTypes: const [],
+            comment: 'First concurrent obs',
+          ),
+          service.saveObservation(
+            date: DateTime(2026, 9, 1, 18, 0),
+            sensation: Sensation.damp,
+            stretch: Stretch.none,
+            colors: const [],
+            consistencies: const [],
+            bleeding: Bleeding.none,
+            bleedingColor: '',
+            painLevel: 0,
+            painTypes: const [],
+            comment: 'Second concurrent obs',
+          ),
+        ]);
+
+        final cycleDocs = fakeDb.store.keys
+            .where((k) => k.startsWith('charts/$chartId/cycles/'))
+            .toList();
+        expect(cycleDocs.length, equals(1));
+
+        final cycles = await service.streamCycles().first;
+        expect(cycles.length, equals(1));
+        final obsComments = cycles
+            .first
+            .dailyEntries['2026-09-01']!
+            .observations
+            .map((o) => o.comment)
+            .toList();
+        expect(
+          obsComments,
+          containsAll(['First concurrent obs', 'Second concurrent obs']),
+        );
+      },
+    );
   });
 }

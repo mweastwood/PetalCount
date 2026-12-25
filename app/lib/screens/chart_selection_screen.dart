@@ -344,6 +344,38 @@ class _ChartSelectionScreenState extends State<ChartSelectionScreen> {
                                 )
                               : const Icon(Icons.chevron_right),
                           onTap: () async {
+                            if (isEncrypted &&
+                                (needsPairing || hasDecryptionError)) {
+                              await showDialog<void>(
+                                context: context,
+                                builder: (dialogContext) => AlertDialog(
+                                  title: Text(
+                                    needsPairing
+                                        ? 'Pairing Needed'
+                                        : 'Chart Locked',
+                                  ),
+                                  content: Text(
+                                    needsPairing
+                                        ? 'This chart is end-to-end encrypted. '
+                                              'Ask your partner to share their '
+                                              'chart pairing code so you can '
+                                              'unlock and view it.'
+                                        : 'This chart is end-to-end encrypted '
+                                              'and cannot be decrypted right '
+                                              'now. Please unlock your '
+                                              'encryption key and try again.',
+                                  ),
+                                  actions: [
+                                    TextButton(
+                                      onPressed: () =>
+                                          Navigator.of(dialogContext).pop(),
+                                      child: const Text('OK'),
+                                    ),
+                                  ],
+                                ),
+                              );
+                              return;
+                            }
                             await Services.db.setActiveChart(chartId);
                             if (context.mounted &&
                                 Navigator.of(context).canPop()) {

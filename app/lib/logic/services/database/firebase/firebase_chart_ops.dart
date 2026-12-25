@@ -67,7 +67,7 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase, _FirebaseCryptoOps {
       'createdAt': FieldValue.serverTimestamp(),
     });
 
-    if (generation == _cacheGeneration && currentUser?.uid == user.uid) {
+    if (_canCacheForUser(user.uid, generation)) {
       _cachedChartKeys[chartId] = storedChartKey;
       _cachedChartEncryptionVersions[chartId] =
           EncryptedEnvelope.currentVersion;
@@ -86,7 +86,7 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase, _FirebaseCryptoOps {
       'email': user.email ?? '',
     }, SetOptions(merge: true));
 
-    if (generation == _cacheGeneration && currentUser?.uid == user.uid) {
+    if (_canCacheForUser(user.uid, generation)) {
       _cachedChartId = chartId;
       _authController.add(user);
     }
@@ -100,17 +100,15 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase, _FirebaseCryptoOps {
       throw Exception("No active session or chart found.");
     }
 
-    Object? chartEncryptionVersion;
-    try {
-      final chartSnap = await _db.collection('charts').doc(chartId).get();
-      chartEncryptionVersion = chartSnap.data()?['encryptionVersion'];
-    } catch (e) {
-      Services.logger.warning(
-        'Error reading chart encryptionVersion on invitePartner',
-        category: 'chart',
-        error: e,
-      );
-    }
+    // Fail closed if reading the chart document fails so we never omit
+    // chartEncryptionVersion and risk leaking plaintext emails on acceptance.
+    final chartSnap = await _db.collection('charts').doc(chartId).get();
+    final chartData = chartSnap.exists ? chartSnap.data() : null;
+    final hasEncryptionArtifacts =
+        _FirebaseCryptoOps._hasChartEncryptionArtifacts(chartData);
+    final Object? chartEncryptionVersion = hasEncryptionArtifacts
+        ? (chartData?['encryptionVersion'] ?? EncryptedEnvelope.currentVersion)
+        : null;
 
     final cleanEmail = partnerEmail.trim().toLowerCase();
 
@@ -204,10 +202,25 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase, _FirebaseCryptoOps {
     final updates = <String, dynamic>{
       'userIds': FieldValue.arrayUnion([user.uid]),
     };
-    if (!isEncryptedChart && user.email != null && user.email!.isNotEmpty) {
+    final includeEmail =
+        !isEncryptedChart && user.email != null && user.email!.isNotEmpty;
+    if (includeEmail) {
       updates['emails'] = FieldValue.arrayUnion([user.email]);
     }
-    await chartRef.update(updates);
+    try {
+      await chartRef.update(updates);
+    } catch (e) {
+      // If a pre-migration invitation targets a chart that has since upgraded
+      // to E2EE, Firestore rules reject writing `emails`. Retry with `userIds`
+      // only so the collaborator joins cleanly without leaking email PII.
+      if (includeEmail && FirebaseDatabaseHelpers.isAccessLostError(e)) {
+        await chartRef.update({
+          'userIds': FieldValue.arrayUnion([user.uid]),
+        });
+      } else {
+        rethrow;
+      }
+    }
 
     // Update user profile
     await _db.collection('users').doc(user.uid).set({
@@ -397,15 +410,15 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase, _FirebaseCryptoOps {
     if (user == null) return;
 
     final chartRef = _db.collection('charts').doc(chartId);
-    bool shouldDeleteAll = false;
 
-    await _db.runTransaction((transaction) async {
+    final shouldDeleteAll = await _db.runTransaction<bool>((transaction) async {
       final chartSnap = await transaction.get(chartRef);
-      if (!chartSnap.exists) return;
+      if (!chartSnap.exists) return false;
 
       final chartData = chartSnap.data();
       final userIds = List<String>.from(chartData?['userIds'] ?? []);
-      final isEncrypted = chartData?['encryptionVersion'] != null;
+      final isEncryptedOrMigrating =
+          _FirebaseCryptoOps._hasChartEncryptionArtifacts(chartData);
 
       if (userIds.length <= 1) {
         throw Exception(
@@ -416,15 +429,51 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase, _FirebaseCryptoOps {
       userIds.remove(user.uid);
 
       if (userIds.isEmpty) {
-        shouldDeleteAll = true;
         transaction.delete(chartRef);
-      } else if (isEncrypted) {
+        return true;
+      }
+
+      if (isEncryptedOrMigrating) {
         final updates = <String, dynamic>{'userIds': userIds};
         final rawWrappedKeys = chartData?['wrappedKeys'];
         if (rawWrappedKeys is Map) {
           final updatedWrappedKeys = Map<String, dynamic>.from(rawWrappedKeys)
             ..remove(user.uid);
           updates['wrappedKeys'] = updatedWrappedKeys;
+        }
+        // Best-effort removal of departing user's label from encrypted metadata
+        // (skipped gracefully if the departing collaborator was never paired).
+        if (chartData?['metadataCiphertext'] is Map &&
+            chartData?['encryptionVersion'] != null) {
+          try {
+            final crypto = await _resolveChartCrypto(
+              chartId,
+              chartData: chartData,
+            );
+            final metadata = await _decryptChartMetadata(
+              chartId: chartId,
+              rawMetadataCiphertext: chartData!['metadataCiphertext'],
+              crypto: crypto,
+            );
+            if (metadata.collaboratorLabels.containsKey(user.uid)) {
+              final updatedLabels = Map<String, String>.from(
+                metadata.collaboratorLabels,
+              )..remove(user.uid);
+              final updatedEnvelope = await _encryptChartMetadata(
+                chartId: chartId,
+                metadata: metadata.copyWith(collaboratorLabels: updatedLabels),
+                storedChartKey: crypto.storedChartKey!,
+              );
+              updates['metadataCiphertext'] = updatedEnvelope.toMap();
+            }
+          } catch (e) {
+            Services.logger.warning(
+              'Skipping encrypted collaborator label cleanup on leaveChart',
+              category: 'chart',
+              metadata: {'chartId': chartId},
+              error: e,
+            );
+          }
         }
         transaction.update(chartRef, updates);
       } else {
@@ -438,6 +487,8 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase, _FirebaseCryptoOps {
         }
         transaction.update(chartRef, {'userIds': userIds, 'emails': emails});
       }
+
+      return false;
     });
 
     if (shouldDeleteAll) {

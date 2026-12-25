@@ -727,6 +727,22 @@ void main() {
           findsOneWidget,
         );
         expect(find.text('Locked'), findsOneWidget);
+
+        // Tapping unpaired chart shows Pairing Needed dialog instead of activating.
+        await tester.tap(find.text('Encrypted Chart (Pairing Needed)'));
+        await tester.pumpAndSettle();
+        expect(find.text('Pairing Needed'), findsOneWidget);
+        expect(testDb.activeChartIdsSet, isEmpty);
+        await tester.tap(find.text('OK'));
+        await tester.pumpAndSettle();
+
+        // Tapping locked chart shows Chart Locked dialog instead of activating.
+        await tester.tap(find.text('Encrypted Chart (Locked)'));
+        await tester.pumpAndSettle();
+        expect(find.text('Chart Locked'), findsOneWidget);
+        expect(testDb.activeChartIdsSet, isEmpty);
+        await tester.tap(find.text('OK'));
+        await tester.pumpAndSettle();
       },
     );
   });

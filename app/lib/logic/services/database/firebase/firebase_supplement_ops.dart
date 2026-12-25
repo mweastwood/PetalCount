@@ -2,45 +2,80 @@ part of '../firebase_database_service.dart';
 
 mixin _FirebaseSupplementOps
     on _FirebaseDatabaseServiceBase, _FirebaseCryptoOps {
-  Future<SupplementItem> _decodeSupplementDoc({
+  Future<({SupplementItem item, _ChartCryptoState? crypto})>
+  _decodeSupplementDoc({
     required String chartId,
     required String docId,
     required Map<String, dynamic> data,
     _ChartCryptoState? preResolvedCrypto,
   }) async {
     if (!EncryptedEnvelope.isEncryptedDocument(data)) {
-      return SupplementItem.fromMap(data);
+      return (item: SupplementItem.fromMap(data), crypto: null);
     }
 
     final envelope = EncryptedEnvelope.fromMap(data);
-    final plaintext = await _decryptEnvelopeForChart(
+    final decrypted = await _decryptEnvelopeForChart(
       chartId: chartId,
       envelope: envelope,
       aad: _FirebaseCryptoOps._supplementDocAad(chartId, docId),
       preResolvedCrypto: preResolvedCrypto,
     );
-    final item = SupplementItem.fromMap(plaintext);
-    return item.id.isEmpty ? item.copyWith(id: docId) : item;
+    final item = SupplementItem.fromMap(decrypted.plaintext);
+    final normalized = item.id == docId ? item : item.copyWith(id: docId);
+    return (item: normalized, crypto: decrypted.crypto);
   }
 
-  Future<DailySupplementLog> _decodeSupplementLogDoc({
+  Future<({DailySupplementLog log, _ChartCryptoState? crypto})>
+  _decodeSupplementLogDoc({
     required String chartId,
     required String docId,
     required Map<String, dynamic> data,
     _ChartCryptoState? preResolvedCrypto,
   }) async {
     if (!EncryptedEnvelope.isEncryptedDocument(data)) {
-      return DailySupplementLog.fromMap(data);
+      return (log: DailySupplementLog.fromMap(data), crypto: null);
     }
 
     final envelope = EncryptedEnvelope.fromMap(data);
-    final plaintext = await _decryptEnvelopeForChart(
+    final decrypted = await _decryptEnvelopeForChart(
       chartId: chartId,
       envelope: envelope,
       aad: _FirebaseCryptoOps._supplementLogDocAad(chartId, docId),
       preResolvedCrypto: preResolvedCrypto,
     );
-    return DailySupplementLog.fromMap(plaintext);
+
+    final rawDate = decrypted.plaintext['date'];
+    if (rawDate is! String || rawDate.trim().isEmpty) {
+      throw const ChartEncryptionException(
+        'Encrypted supplement log is missing a valid date.',
+      );
+    }
+
+    final log = DailySupplementLog.fromMap(decrypted.plaintext);
+    final expectedDocId = await PetalCrypto.deriveOpaqueLogId(
+      chartKey: decrypted.crypto.chartKey,
+      dateKey: log.date.dateKey,
+    );
+    if (docId != expectedDocId) {
+      throw const ChartEncryptionException(
+        'Encrypted supplement log ID does not match its decrypted date.',
+      );
+    }
+    return (log: log, crypto: decrypted.crypto);
+  }
+
+  bool _isChartLevelKeyError(Object error) {
+    if (error is! ChartEncryptionException) return false;
+    if (error.needsPairing) return true;
+    final uid = _currentUserIdOrNull;
+    if (uid == null) return true;
+    if (_keyManager.isEnforced &&
+        (_keyManager.status != UserKeyStatus.unlocked ||
+            _keyManager.cachedUserMasterKey == null ||
+            _keyManager.activeUserId != uid)) {
+      return true;
+    }
+    return false;
   }
 
   @override
@@ -57,19 +92,31 @@ mixin _FirebaseSupplementOps
             final hasEncrypted = snap.docs.any(
               (doc) => EncryptedEnvelope.isEncryptedDocument(doc.data()),
             );
-            final crypto = hasEncrypted
+            var crypto = hasEncrypted
                 ? await _resolveChartCrypto(chartId, allowMigratingKey: true)
                 : null;
             final items = <SupplementItem>[];
             for (final doc in snap.docs) {
-              items.add(
-                await _decodeSupplementDoc(
+              try {
+                final decoded = await _decodeSupplementDoc(
                   chartId: chartId,
                   docId: doc.id,
                   data: doc.data(),
                   preResolvedCrypto: crypto,
-                ),
-              );
+                );
+                if (decoded.crypto != null) {
+                  crypto = decoded.crypto;
+                }
+                items.add(decoded.item);
+              } catch (e) {
+                if (_isChartLevelKeyError(e)) rethrow;
+                Services.logger.error(
+                  'Skipping undecryptable supplement document',
+                  category: 'security',
+                  metadata: {'chartId': chartId, 'docId': doc.id},
+                  error: e,
+                );
+              }
             }
             return items;
           }),
@@ -81,7 +128,7 @@ mixin _FirebaseSupplementOps
     final chartId = _cachedChartId;
     if (chartId == null) return;
 
-    final crypto = await _resolveChartCrypto(chartId);
+    final initialCrypto = await _resolveChartCrypto(chartId, forWrite: true);
     final effectiveItem = item.id.trim().isEmpty
         ? item.copyWith(id: PetalCrypto.generateOpaqueDocId())
         : item;
@@ -92,17 +139,41 @@ mixin _FirebaseSupplementOps
         .collection('supplements')
         .doc(effectiveItem.id);
 
-    if (crypto.isEncrypted) {
-      final envelope = await PetalCrypto.encryptJsonMap(
-        plaintext: effectiveItem.toMap(),
-        key: crypto.chartKey,
-        keyId: crypto.keyId,
-        aad: _FirebaseCryptoOps._supplementDocAad(chartId, effectiveItem.id),
-      );
-      await docRef.set(envelope.toMap());
-    } else {
-      await docRef.set(effectiveItem.toMap(), SetOptions(merge: true));
-    }
+    await _db.runTransaction((transaction) async {
+      final existingSnap = await transaction.get(docRef);
+      var writeCrypto = initialCrypto;
+
+      if (existingSnap.exists && existingSnap.data() != null) {
+        final existingData = existingSnap.data()!;
+        if (EncryptedEnvelope.isEncryptedDocument(existingData)) {
+          if (!writeCrypto.isEncrypted ||
+              existingData['keyId'] != writeCrypto.keyId) {
+            writeCrypto = await _resolveChartCrypto(
+              chartId,
+              forceRefresh: true,
+              forWrite: true,
+            );
+            if (!writeCrypto.isEncrypted) {
+              throw const ChartEncryptionException(
+                'Cannot overwrite an encrypted supplement without chart keys.',
+              );
+            }
+          }
+        }
+      }
+
+      if (writeCrypto.isEncrypted) {
+        final envelope = await PetalCrypto.encryptJsonMap(
+          plaintext: effectiveItem.toMap(),
+          key: writeCrypto.chartKey,
+          keyId: writeCrypto.keyId,
+          aad: _FirebaseCryptoOps._supplementDocAad(chartId, effectiveItem.id),
+        );
+        transaction.set(docRef, envelope.toMap());
+      } else {
+        transaction.set(docRef, effectiveItem.toMap(), SetOptions(merge: true));
+      }
+    });
   }
 
   @override
@@ -132,7 +203,7 @@ mixin _FirebaseSupplementOps
             final hasEncrypted = snap.docs.any(
               (doc) => EncryptedEnvelope.isEncryptedDocument(doc.data()),
             );
-            final crypto = hasEncrypted
+            var crypto = hasEncrypted
                 ? await _resolveChartCrypto(chartId, allowMigratingKey: true)
                 : null;
             final map = <String, DailySupplementLog>{};
@@ -142,18 +213,31 @@ mixin _FirebaseSupplementOps
               final isEncryptedDoc = EncryptedEnvelope.isEncryptedDocument(
                 data,
               );
-              final log = await _decodeSupplementLogDoc(
-                chartId: chartId,
-                docId: doc.id,
-                data: data,
-                preResolvedCrypto: crypto,
-              );
-              if (isEncryptedDoc) {
-                final dateKey = log.date.dateKey;
-                map[dateKey] = log;
-                encryptedDateKeys.add(dateKey);
-              } else if (!encryptedDateKeys.contains(doc.id)) {
-                map[doc.id] = log;
+              try {
+                final decoded = await _decodeSupplementLogDoc(
+                  chartId: chartId,
+                  docId: doc.id,
+                  data: data,
+                  preResolvedCrypto: crypto,
+                );
+                if (decoded.crypto != null) {
+                  crypto = decoded.crypto;
+                }
+                if (isEncryptedDoc) {
+                  final dateKey = decoded.log.date.dateKey;
+                  map[dateKey] = decoded.log;
+                  encryptedDateKeys.add(dateKey);
+                } else if (!encryptedDateKeys.contains(doc.id)) {
+                  map[doc.id] = decoded.log;
+                }
+              } catch (e) {
+                if (_isChartLevelKeyError(e)) rethrow;
+                Services.logger.error(
+                  'Skipping undecryptable supplement log document',
+                  category: 'security',
+                  metadata: {'chartId': chartId, 'docId': doc.id},
+                  error: e,
+                );
               }
             }
             return map;
@@ -171,7 +255,7 @@ mixin _FirebaseSupplementOps
     final chartId = _cachedChartId;
     if (chartId == null) return;
 
-    final crypto = await _resolveChartCrypto(chartId);
+    final crypto = await _resolveChartCrypto(chartId, forWrite: true);
     final dateKey = date.dateKey;
     final docId = crypto.isEncrypted
         ? await PetalCrypto.deriveOpaqueLogId(
@@ -195,11 +279,13 @@ mixin _FirebaseSupplementOps
         final existingIsEncrypted = EncryptedEnvelope.isEncryptedDocument(
           existingData,
         );
-        if (existingIsEncrypted && !writeCrypto.isEncrypted) {
+        if (existingIsEncrypted &&
+            (!writeCrypto.isEncrypted ||
+                existingData['keyId'] != writeCrypto.keyId)) {
           writeCrypto = await _resolveChartCrypto(
             chartId,
             forceRefresh: true,
-            allowMigratingKey: true,
+            forWrite: true,
           );
           if (!writeCrypto.isEncrypted) {
             throw const ChartEncryptionException(
@@ -207,12 +293,16 @@ mixin _FirebaseSupplementOps
             );
           }
         }
-        log = await _decodeSupplementLogDoc(
+        final decoded = await _decodeSupplementLogDoc(
           chartId: chartId,
           docId: docId,
           data: existingData,
           preResolvedCrypto: writeCrypto.isEncrypted ? writeCrypto : null,
         );
+        log = decoded.log;
+        if (decoded.crypto != null) {
+          writeCrypto = decoded.crypto!;
+        }
       } else {
         log = DailySupplementLog(date: date, takenDoses: {});
       }

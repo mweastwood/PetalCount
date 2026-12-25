@@ -13,8 +13,9 @@ Map<String, String> _parseCollaboratorLabelsFromJson(Object? rawValue) {
   if (rawValue is! Map) return const <String, String>{};
   final labels = <String, String>{};
   rawValue.forEach((key, value) {
-    final uid = key?.toString().trim() ?? '';
-    final label = value?.toString().trim() ?? '';
+    if (key is! String || value is! String) return;
+    final uid = key.trim();
+    final label = value.trim();
     if (uid.isNotEmpty && label.isNotEmpty) {
       labels[uid] = label;
     }

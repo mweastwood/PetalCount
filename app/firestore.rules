@@ -13,12 +13,24 @@ service cloud.firestore {
              get(/databases/$(database)/documents/invitations/$(request.auth.token.email.lower())).data.status == 'pending';
     }
 
+    function isEncryptedChartData(data) {
+      return ('encryptionVersion' in data && data.encryptionVersion != null) ||
+             data.get('encryptionState', null) == 'migrating' ||
+             ('keyId' in data && data.keyId != null) ||
+             ('wrappedKeys' in data && data.wrappedKeys != null) ||
+             ('metadataCiphertext' in data && data.metadataCiphertext != null);
+    }
+
     function isValidInvitationAcceptanceUpdate() {
-      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['userIds', 'emails']) &&
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(
+               isEncryptedChartData(resource.data) ? ['userIds'] : ['userIds', 'emails']
+             ) &&
              request.resource.data.userIds.hasAll(resource.data.userIds) &&
              request.auth.uid in request.resource.data.userIds &&
              request.resource.data.userIds.size() <= resource.data.userIds.size() + 1 &&
-             (!('emails' in resource.data) || request.resource.data.emails.hasAll(resource.data.emails));
+             (isEncryptedChartData(resource.data)
+               ? !('emails' in request.resource.data)
+               : (!('emails' in resource.data) || request.resource.data.emails.hasAll(resource.data.emails)));
     }
 
     match /users/{userId} {

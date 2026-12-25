@@ -27,8 +27,9 @@ abstract class _FirebaseDatabaseServiceBase implements DatabaseService {
   final FirebaseAuth? _authInstance;
   final FirebaseFirestore? _dbInstance;
   final GoogleSignIn? _googleSignInInstance;
-  final KeyManagerService? _keyManagerInstance;
+  KeyManagerService? _keyManagerInstance;
   final KeyStoreService? _keyStoreInstance;
+  KeyManagerService? _listenedKeyManager;
   bool _googleSignInInitialized = false;
 
   FirebaseAuth get _auth => _authInstance ?? FirebaseAuth.instance;
@@ -44,11 +45,14 @@ abstract class _FirebaseDatabaseServiceBase implements DatabaseService {
   String? _cachedRole;
   String? _lastAuthUid;
   int _cacheGeneration = 0;
+  int _authEventGeneration = 0;
   final Map<String, NotificationPreferences> _cachedPreferencesByChart = {};
   final Map<String, StoredChartKey> _cachedChartKeys = {};
   final Map<String, int?> _cachedChartEncryptionVersions = {};
   final Map<String, List<Cycle>> _cachedCyclesByChart = {};
+  final Map<String, int> _cycleCacheVersions = {};
   final Map<String, int> _activeCycleStreamCounts = {};
+  final Map<String, Future<void>> _chartWriteQueues = {};
   final StreamController<User?> _authController =
       StreamController<User?>.broadcast();
 
@@ -62,7 +66,64 @@ abstract class _FirebaseDatabaseServiceBase implements DatabaseService {
        _dbInstance = db,
        _googleSignInInstance = googleSignIn,
        _keyManagerInstance = keyManager,
-       _keyStoreInstance = keyStore;
+       _keyStoreInstance = keyStore {
+    if (keyManager != null) {
+      attachKeyManager(keyManager);
+    }
+  }
+
+  /// Attaches [keyManager] so locking or switching users proactively clears
+  /// in-memory chart encryption keys and decrypted cycle caches immediately.
+  void attachKeyManager(KeyManagerService keyManager) {
+    if (identical(_listenedKeyManager, keyManager)) {
+      _keyManagerInstance = keyManager;
+      return;
+    }
+    _listenedKeyManager?.removeListener(_onKeyManagerChanged);
+    _keyManagerInstance = keyManager;
+    _listenedKeyManager = keyManager;
+    keyManager.addListener(_onKeyManagerChanged);
+  }
+
+  void _onKeyManagerChanged() {
+    final km = _listenedKeyManager;
+    if (km == null) return;
+    if (km.isEnforced &&
+        (km.status != UserKeyStatus.unlocked ||
+            km.cachedUserMasterKey == null)) {
+      clearEncryptionCaches();
+    }
+  }
+
+  /// Serializes write operations targeting the same [chartId] so concurrent
+  /// mutations (e.g. rapid `saveObservation` taps) cannot race to create
+  /// duplicate UUID cycles.
+  Future<T> _withChartWriteLock<T>(
+    String chartId,
+    Future<T> Function() action,
+  ) {
+    final previous = _chartWriteQueues[chartId] ?? Future<void>.value();
+    final completer = Completer<T>();
+    final next = previous.whenComplete(() async {
+      try {
+        completer.complete(await action());
+      } catch (e, st) {
+        completer.completeError(e, st);
+      }
+    });
+    _chartWriteQueues[chartId] = next.whenComplete(() {
+      if (identical(_chartWriteQueues[chartId], next)) {
+        _chartWriteQueues.remove(chartId);
+      }
+    });
+    return completer.future;
+  }
+
+  int _bumpCycleCacheVersion(String chartId) {
+    final next = (_cycleCacheVersions[chartId] ?? 0) + 1;
+    _cycleCacheVersions[chartId] = next;
+    return next;
+  }
 
   /// Clears all in-memory chart encryption keys and decrypted cycle caches and
   /// advances the cache generation so in-flight async operations cannot
@@ -72,12 +133,16 @@ abstract class _FirebaseDatabaseServiceBase implements DatabaseService {
     _cachedChartKeys.clear();
     _cachedChartEncryptionVersions.clear();
     _cachedCyclesByChart.clear();
+    for (final chartId in _cycleCacheVersions.keys.toList()) {
+      _cycleCacheVersions[chartId] = (_cycleCacheVersions[chartId] ?? 0) + 1;
+    }
   }
 
   /// Evicts all in-memory and device-persisted caches for a single [chartId]
   /// (e.g. on chart deletion, leaving a chart, or losing chart access).
   void _evictChartCaches(String chartId) {
     _cacheGeneration++;
+    _bumpCycleCacheVersion(chartId);
     _cachedPreferencesByChart.remove(chartId);
     _cachedChartKeys.remove(chartId);
     _cachedChartEncryptionVersions.remove(chartId);
@@ -91,6 +156,11 @@ abstract class _FirebaseDatabaseServiceBase implements DatabaseService {
         );
       }),
     );
+  }
+
+  void dispose() {
+    _listenedKeyManager?.removeListener(_onKeyManagerChanged);
+    _listenedKeyManager = null;
   }
 
   Future<void> _handleChartAccessLost(String chartId) async {
@@ -251,6 +321,7 @@ class FirebaseDatabaseService extends _FirebaseDatabaseServiceBase
     try {
       _lastAuthUid = _auth.currentUser?.uid;
       _auth.authStateChanges().listen((user) async {
+        final authGen = ++_authEventGeneration;
         final previousUid = _lastAuthUid;
         _lastAuthUid = user?.uid;
         if (user != null) {
@@ -259,7 +330,12 @@ class FirebaseDatabaseService extends _FirebaseDatabaseServiceBase
             _cachedPreferencesByChart.clear();
             clearEncryptionCaches();
           }
-          _cachedChartId = await _fetchChartId(user.uid);
+          final fetchedChartId = await _fetchChartId(user.uid);
+          if (authGen != _authEventGeneration ||
+              _currentUserIdOrNull != user.uid) {
+            return;
+          }
+          _cachedChartId = fetchedChartId;
         } else {
           _cachedChartId = null;
           _cachedRole = null;

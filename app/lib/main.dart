@@ -101,6 +101,9 @@ class _AuthGateState extends State<AuthGate> {
   KeyManagerService get _keyManager => widget.keyManager ?? Services.keyManager;
 
   void _clearCloudKeysOnAuthDrop({bool lockKeyManager = true}) {
+    if (Services.db is FirebaseDatabaseService) {
+      (Services.db as FirebaseDatabaseService).clearEncryptionCaches();
+    }
     if (lockKeyManager && _keyManager.isEnforced) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || _lastSignedInUid != null) return;
