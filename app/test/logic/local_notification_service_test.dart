@@ -105,8 +105,10 @@ class FakeFlutterLocalNotificationsPlugin extends Fake
   FakeMacOSFlutterLocalNotificationsPlugin? macOSImplementation;
 
   final List<ScheduledNotificationRecord> scheduledNotifications = [];
+  final Set<int> activeScheduledIds = {};
   final List<int> cancelledNotificationIds = [];
   final List<ShownNotificationRecord> shownNotifications = [];
+  Future<void> Function(int id)? onZonedSchedule;
 
   @override
   Future<bool?> initialize({
@@ -150,6 +152,9 @@ class FakeFlutterLocalNotificationsPlugin extends Fake
     DateTimeComponents? matchDateTimeComponents,
     String? payload,
   }) async {
+    if (onZonedSchedule != null) {
+      await onZonedSchedule!(id);
+    }
     if (throwOnZonedSchedule) {
       throw Exception('Simulated zonedSchedule error');
     }
@@ -157,6 +162,7 @@ class FakeFlutterLocalNotificationsPlugin extends Fake
         androidScheduleMode == AndroidScheduleMode.exactAllowWhileIdle) {
       throw Exception('Simulated exact alarm permission denied');
     }
+    activeScheduledIds.add(id);
     scheduledNotifications.add(
       ScheduledNotificationRecord(
         id: id,
@@ -174,6 +180,7 @@ class FakeFlutterLocalNotificationsPlugin extends Fake
     if (throwOnCancel) {
       throw Exception('Simulated cancel error');
     }
+    activeScheduledIds.remove(id);
     cancelledNotificationIds.add(id);
   }
 
@@ -583,6 +590,42 @@ void main() {
         await expectLater(service.cancelDailyReminder(), completes);
         expect(service.isReminderScheduled, isFalse);
         expect(service.scheduledReminderTime, isNull);
+      },
+    );
+
+    test(
+      'calling cancelDailyReminder while scheduleDailyReminder is mid-loop aborts remaining slots and leaves zero active reminders',
+      () async {
+        final pauseAtSlot2 = Completer<void>();
+        final reachedSlot2 = Completer<void>();
+        var callCount = 0;
+
+        fakePlugin.onZonedSchedule = (int id) async {
+          callCount++;
+          if (callCount == 3) {
+            reachedSlot2.complete();
+            await pauseAtSlot2.future;
+          }
+        };
+
+        final scheduleFuture = service.scheduleDailyReminder(
+          triggerTime: DateTime(2026, 8, 17, 21, 0),
+        );
+        await reachedSlot2.future;
+
+        // Trigger sign-out cancellation while scheduleDailyReminder is paused.
+        final cancelFuture = service.cancelDailyReminder();
+        pauseAtSlot2.complete();
+
+        await Future.wait([scheduleFuture, cancelFuture]);
+
+        expect(service.isReminderScheduled, isFalse);
+        expect(service.scheduledReminderTime, isNull);
+        expect(fakePlugin.activeScheduledIds, isEmpty);
+        expect(
+          callCount,
+          lessThan(LocalNotificationService.dailyReminderWindowDays),
+        );
       },
     );
   });

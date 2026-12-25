@@ -32,8 +32,8 @@ class _DashboardScreenState extends State<DashboardScreen>
   String? _notificationPreferencesChartId;
   Stream<NotificationPreferences>? _notificationPreferencesStream;
   String? _userRoleStreamUid;
-  Stream<String?>? _userRoleStream;
   StreamSubscription<String?>? _userRoleSubscription;
+  Completer<UserRole>? _userRoleCompleter;
   UserRole? _cachedUserRole;
   int _reminderSyncGeneration = 0;
 
@@ -49,32 +49,51 @@ class _DashboardScreenState extends State<DashboardScreen>
     return _notificationPreferencesStream!;
   }
 
-  Stream<String?> _getUserRoleStream() {
+  void _ensureUserRoleSubscription() {
     final uid = Services.db.currentUser?.uid;
-    if (_userRoleStream == null || _userRoleStreamUid != uid) {
-      _userRoleStreamUid = uid;
-      _cachedUserRole = null;
-      _userRoleSubscription?.cancel();
-      _userRoleStream = Services.db.streamUserRole();
-      _userRoleSubscription = _userRoleStream!.listen((roleStr) {
-        if (!mounted) return;
-        _cachedUserRole = UserRole.fromString(roleStr);
-      }, onError: (_) {});
+    if (_userRoleSubscription != null && _userRoleStreamUid == uid) {
+      return;
     }
-    return _userRoleStream!;
+    _userRoleSubscription?.cancel();
+    final previousCompleter = _userRoleCompleter;
+    if (previousCompleter != null && !previousCompleter.isCompleted) {
+      previousCompleter.complete(_cachedUserRole ?? UserRole.wife);
+    }
+    _userRoleStreamUid = uid;
+    _cachedUserRole = null;
+    final completer = Completer<UserRole>();
+    _userRoleCompleter = completer;
+
+    _userRoleSubscription = Services.db.streamUserRole().listen(
+      (roleStr) {
+        final resolved = UserRole.fromString(roleStr);
+        if (mounted && _userRoleStreamUid == uid) {
+          _cachedUserRole = resolved;
+        }
+        if (!completer.isCompleted) {
+          completer.complete(resolved);
+        }
+      },
+      onError: (_) {
+        if (!completer.isCompleted) {
+          completer.complete(UserRole.wife);
+        }
+      },
+      onDone: () {
+        if (!completer.isCompleted) {
+          completer.complete(_cachedUserRole ?? UserRole.wife);
+        }
+      },
+    );
   }
 
   Future<UserRole> _resolveUserRole() async {
+    _ensureUserRoleSubscription();
     final uid = Services.db.currentUser?.uid;
     if (_cachedUserRole != null && _userRoleStreamUid == uid) {
       return _cachedUserRole!;
     }
-    final roleStr = await _getUserRoleStream().first;
-    final resolved = UserRole.fromString(roleStr);
-    if (_userRoleStreamUid == Services.db.currentUser?.uid) {
-      _cachedUserRole = resolved;
-    }
-    return resolved;
+    return _userRoleCompleter?.future ?? Future.value(UserRole.wife);
   }
 
   @override
@@ -82,7 +101,7 @@ class _DashboardScreenState extends State<DashboardScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     Services.notifications.setupFcmPushNotifications();
-    _getUserRoleStream();
+    _ensureUserRoleSubscription();
     _cyclesStream = Services.db.streamCycles();
     _cyclesSubscription = _cyclesStream.listen((cycles) {
       _syncReminderStatus(cycles);
@@ -108,6 +127,10 @@ class _DashboardScreenState extends State<DashboardScreen>
     WidgetsBinding.instance.removeObserver(this);
     _cyclesSubscription?.cancel();
     _userRoleSubscription?.cancel();
+    final pendingCompleter = _userRoleCompleter;
+    if (pendingCompleter != null && !pendingCompleter.isCompleted) {
+      pendingCompleter.complete(_cachedUserRole ?? UserRole.wife);
+    }
     super.dispose();
   }
 

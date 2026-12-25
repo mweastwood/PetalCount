@@ -456,17 +456,33 @@ class EncryptedPushNotificationHandler {
     return _findLatestPartnerObservationFallback(cycle, currentUid);
   }
 
-  static int? _extractObservationCreationMicros(String observationId) {
+  /// Parses wall-clock creation order from observation IDs formatted by
+  /// `CycleCoordinator.generateObservationIdentifier()` (`<micros>_<seq>`) as
+  /// well as optional `obs_<micros>_<seq>` IDs.
+  static ({int micros, int seq})? _extractObservationCreationOrder(
+    String observationId,
+  ) {
     final parts = observationId.split('_');
     if (parts.length < 2) return null;
-    return int.tryParse(parts[1]);
+    final firstAsInt = int.tryParse(parts[0]);
+    if (firstAsInt != null) {
+      return (micros: firstAsInt, seq: int.tryParse(parts[1]) ?? 0);
+    }
+    if (parts[0] == 'obs') {
+      final secondAsInt = int.tryParse(parts[1]);
+      if (secondAsInt != null) {
+        final seq = parts.length >= 3 ? (int.tryParse(parts[2]) ?? 0) : 0;
+        return (micros: secondAsInt, seq: seq);
+      }
+    }
+    return null;
   }
 
   ({DailyEntry entry, Observation observation})?
   _findLatestPartnerObservationFallback(Cycle cycle, String currentUid) {
     DailyEntry? bestEntry;
     Observation? bestObs;
-    int? bestMicros;
+    ({int micros, int seq})? bestOrder;
 
     for (final entry in cycle.dailyEntries.values) {
       for (final obs in entry.observations) {
@@ -474,17 +490,20 @@ class EncryptedPushNotificationHandler {
         if (authorUid.isNotEmpty && authorUid == currentUid) {
           continue;
         }
-        final micros = _extractObservationCreationMicros(obs.id);
+        final order = _extractObservationCreationOrder(obs.id);
         final bool isNewer;
         if (bestObs == null) {
           isNewer = true;
-        } else if (micros != null && bestMicros != null) {
+        } else if (order != null && bestOrder != null) {
           isNewer =
-              micros > bestMicros ||
-              (micros == bestMicros && entry.date.isAfter(bestEntry!.date));
-        } else if (micros != null && bestMicros == null) {
+              order.micros > bestOrder.micros ||
+              (order.micros == bestOrder.micros &&
+                  (order.seq > bestOrder.seq ||
+                      (order.seq == bestOrder.seq &&
+                          entry.date.isAfter(bestEntry!.date))));
+        } else if (order != null && bestOrder == null) {
           isNewer = true;
-        } else if (micros == null && bestMicros != null) {
+        } else if (order == null && bestOrder != null) {
           isNewer = false;
         } else {
           isNewer =
@@ -495,7 +514,7 @@ class EncryptedPushNotificationHandler {
         if (isNewer) {
           bestEntry = entry;
           bestObs = obs;
-          bestMicros = micros;
+          bestOrder = order;
         }
       }
     }

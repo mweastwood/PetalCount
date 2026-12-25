@@ -785,5 +785,74 @@ void main() {
         expect(await keyStore.readChartKey(chartId), isNull);
       },
     );
+
+    test(
+      'fallback ordering parses CycleCoordinator <micros>_<seq> IDs so newer post-restart observations outrank older higher-seq observations',
+      () async {
+        await keyStore.saveChartKey(
+          chartId: chartId,
+          keyId: keyId,
+          key: chartKey,
+        );
+
+        // Older observation had higher sequence counter (_2); newer observation
+        // after an app restart has larger microsecond prefix and lower seq (_0).
+        final olderFertile = Observation(
+          id: '1757950000000000_2',
+          timestamp: DateTime(2026, 9, 15, 9, 0),
+          sensation: Sensation.wet,
+          stretch: Stretch.stretchy,
+          consistencies: const [Consistency.lubricative],
+          colors: const [MucusColor.clear],
+          bleeding: Bleeding.none,
+          userId: wifeUid,
+          userRole: 'wife',
+        );
+        final newerDry = Observation(
+          id: '1758036400000000_0',
+          timestamp: DateTime(2026, 9, 15, 14, 0),
+          sensation: Sensation.dry,
+          stretch: Stretch.none,
+          consistencies: const [],
+          colors: const [],
+          bleeding: Bleeding.none,
+          userId: wifeUid,
+          userRole: 'wife',
+        );
+
+        // Encrypt WITHOUT lastObservationEvent so the fallback path runs.
+        final cycle = Cycle(
+          id: cycleDocId,
+          startDate: DateTime(2026, 9, 1),
+          bipCodes: const ['6C'],
+          dailyEntries: {
+            '2026-09-15': DailyEntry(
+              date: DateTime(2026, 9, 15),
+              resolvedVdrsCode: '10KL',
+              stampType: StampType.whiteBaby,
+              painLevel: 0,
+              painTypes: const [],
+              comments: '',
+              observations: [olderFertile, newerDry],
+            ),
+          },
+        );
+        cycles['$chartId/$cycleDocId'] = await encryptCycleDoc(
+          cycle,
+          updateEventId: 'evt_fallback_dry',
+        );
+
+        // Fallback selects newerDry (1758036400000000_0 > 1757950000000000_2)
+        // and stays silent instead of falsely re-triggering olderFertile!
+        final dispatched = await buildHandler().handleEncryptedChartUpdate({
+          'type': 'encrypted_chart_update',
+          'chartId': chartId,
+          'cycleDocId': cycleDocId,
+          'eventId': 'evt_fallback_dry',
+        });
+        expect(dispatched, isFalse);
+        expect(notifications.dispatchedNotifications, isEmpty);
+      },
+    );
   });
 }

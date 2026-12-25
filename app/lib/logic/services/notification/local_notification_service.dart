@@ -212,60 +212,95 @@ class LocalNotificationService implements NotificationService {
     }
   }
 
+  int _dailyReminderOpGeneration = 0;
+  Future<void> _dailyReminderOpQueue = Future<void>.value();
+
+  Future<void> _enqueueDailyReminderOp(Future<void> Function() action) {
+    final next = _dailyReminderOpQueue.catchError((_) {}).then((_) => action());
+    _dailyReminderOpQueue = next;
+    return next;
+  }
+
   @override
   Future<void> scheduleDailyReminder({
     required DateTime triggerTime,
     UserRole role = UserRole.wife,
   }) async {
+    final opGen = ++_dailyReminderOpGeneration;
     _scheduledReminderTime = triggerTime;
     _isReminderScheduled = true;
 
     if (kIsWeb) return;
 
-    try {
-      // Clear any previously scheduled slots first so stale dates never linger.
-      await _cancelAllDailyReminderSlots();
+    await _enqueueDailyReminderOp(() async {
+      if (opGen != _dailyReminderOpGeneration) return;
+      try {
+        // Clear any previously scheduled slots first so stale dates never linger.
+        await _cancelAllDailyReminderSlots(expectedOpGen: opGen);
+        if (opGen != _dailyReminderOpGeneration) return;
 
-      final tzLocation = tz.local;
-      final reminderMsg = CycleNotificationFormatter.dailyLoggingReminder(role);
-
-      const androidDetails = AndroidNotificationDetails(
-        notificationChannelId,
-        notificationChannelName,
-        channelDescription: notificationChannelDescription,
-        importance: Importance.high,
-        priority: Priority.high,
-      );
-      const iosDetails = DarwinNotificationDetails(
-        presentAlert: true,
-        presentBadge: true,
-        presentSound: true,
-      );
-      const notificationDetails = NotificationDetails(
-        android: androidDetails,
-        iOS: iosDetails,
-        macOS: iosDetails,
-      );
-
-      var useInexactFallback = false;
-      for (
-        var dayOffset = 0;
-        dayOffset < dailyReminderWindowDays;
-        dayOffset++
-      ) {
-        final targetDay = triggerTime.addCalendarDays(dayOffset);
-        final scheduledTzDate = tz.TZDateTime(
-          tzLocation,
-          targetDay.year,
-          targetDay.month,
-          targetDay.day,
-          triggerTime.hour,
-          triggerTime.minute,
-          triggerTime.second,
+        final tzLocation = tz.local;
+        final reminderMsg = CycleNotificationFormatter.dailyLoggingReminder(
+          role,
         );
-        final slotId = dailyReminderNotificationIdForDay(dayOffset);
 
-        if (!useInexactFallback) {
+        const androidDetails = AndroidNotificationDetails(
+          notificationChannelId,
+          notificationChannelName,
+          channelDescription: notificationChannelDescription,
+          importance: Importance.high,
+          priority: Priority.high,
+        );
+        const iosDetails = DarwinNotificationDetails(
+          presentAlert: true,
+          presentBadge: true,
+          presentSound: true,
+        );
+        const notificationDetails = NotificationDetails(
+          android: androidDetails,
+          iOS: iosDetails,
+          macOS: iosDetails,
+        );
+
+        var useInexactFallback = false;
+        for (
+          var dayOffset = 0;
+          dayOffset < dailyReminderWindowDays;
+          dayOffset++
+        ) {
+          if (opGen != _dailyReminderOpGeneration) return;
+          final targetDay = triggerTime.addCalendarDays(dayOffset);
+          final scheduledTzDate = tz.TZDateTime(
+            tzLocation,
+            targetDay.year,
+            targetDay.month,
+            targetDay.day,
+            triggerTime.hour,
+            triggerTime.minute,
+            triggerTime.second,
+          );
+          final slotId = dailyReminderNotificationIdForDay(dayOffset);
+
+          if (!useInexactFallback) {
+            try {
+              await _notificationsPlugin.zonedSchedule(
+                id: slotId,
+                title: reminderMsg.title,
+                body: reminderMsg.body,
+                scheduledDate: scheduledTzDate,
+                notificationDetails: notificationDetails,
+                androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
+              );
+              continue;
+            } catch (_) {
+              // Android 12+ may disallow exact alarms if the user hasn't granted
+              // SCHEDULE_EXACT_ALARM; switch this and remaining slots to
+              // inexactAllowWhileIdle so local 9:00 PM reminders stay reliable.
+              useInexactFallback = true;
+            }
+          }
+
+          if (opGen != _dailyReminderOpGeneration) return;
           try {
             await _notificationsPlugin.zonedSchedule(
               id: slotId,
@@ -273,46 +308,33 @@ class LocalNotificationService implements NotificationService {
               body: reminderMsg.body,
               scheduledDate: scheduledTzDate,
               notificationDetails: notificationDetails,
-              androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
+              androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
             );
-            continue;
-          } catch (_) {
-            // Android 12+ may disallow exact alarms if the user hasn't granted
-            // SCHEDULE_EXACT_ALARM; switch this and remaining slots to
-            // inexactAllowWhileIdle so local 9:00 PM reminders stay reliable.
-            useInexactFallback = true;
+          } catch (inexactError) {
+            Services.logger.warning(
+              'Failed to zonedSchedule notification',
+              category: 'notification',
+              error: inexactError,
+            );
+            break;
           }
         }
-
-        try {
-          await _notificationsPlugin.zonedSchedule(
-            id: slotId,
-            title: reminderMsg.title,
-            body: reminderMsg.body,
-            scheduledDate: scheduledTzDate,
-            notificationDetails: notificationDetails,
-            androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
-          );
-        } catch (inexactError) {
-          Services.logger.warning(
-            'Failed to zonedSchedule notification',
-            category: 'notification',
-            error: inexactError,
-          );
-          break;
-        }
+      } catch (e) {
+        Services.logger.warning(
+          'Failed to zonedSchedule notification',
+          category: 'notification',
+          error: e,
+        );
       }
-    } catch (e) {
-      Services.logger.warning(
-        'Failed to zonedSchedule notification',
-        category: 'notification',
-        error: e,
-      );
-    }
+    });
   }
 
-  Future<void> _cancelAllDailyReminderSlots() async {
+  Future<void> _cancelAllDailyReminderSlots({int? expectedOpGen}) async {
     for (var dayOffset = 0; dayOffset < dailyReminderWindowDays; dayOffset++) {
+      if (expectedOpGen != null &&
+          expectedOpGen != _dailyReminderOpGeneration) {
+        return;
+      }
       try {
         await _notificationsPlugin.cancel(
           id: dailyReminderNotificationIdForDay(dayOffset),
@@ -332,12 +354,16 @@ class LocalNotificationService implements NotificationService {
 
   @override
   Future<void> cancelDailyReminder() async {
+    final opGen = ++_dailyReminderOpGeneration;
     _scheduledReminderTime = null;
     _isReminderScheduled = false;
 
     if (kIsWeb) return;
 
-    await _cancelAllDailyReminderSlots();
+    await _enqueueDailyReminderOp(() async {
+      if (opGen != _dailyReminderOpGeneration) return;
+      await _cancelAllDailyReminderSlots(expectedOpGen: opGen);
+    });
   }
 
   @override
