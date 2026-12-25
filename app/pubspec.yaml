@@ -58,6 +58,9 @@ dependencies:
   cryptography_flutter: ^2.3.4
   flutter_secure_storage: ^11.2.0
   local_auth: ^3.0.4
+  passkeys: ^2.24.2
+  http: ^1.6.0
+  barcode: ^2.2.9
 
 dev_dependencies:
   flutter_test:

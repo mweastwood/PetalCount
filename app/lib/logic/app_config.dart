@@ -6,6 +6,9 @@ class AppConfig {
   static const String _webAuthnRpIdOverride = String.fromEnvironment(
     'WEBAUTHN_RP_ID',
   );
+  static const String _cloudFunctionsBaseUrlOverride = String.fromEnvironment(
+    'CLOUD_FUNCTIONS_BASE_URL',
+  );
 
   static String get googleServerClientId => switch (environment) {
     AppEnvironment.prod =>
@@ -13,6 +16,16 @@ class AppConfig {
     AppEnvironment.dev =>
       '688587508865-fhe9rghlo1f909rn8t7vqjvld7km36sl.apps.googleusercontent.com',
   };
+
+  /// Base URL for PetalCount HTTPS Cloud Functions (e.g., WebAuthn RP).
+  ///
+  /// Override at build time with
+  /// `--dart-define=CLOUD_FUNCTIONS_BASE_URL=https://...` (or local emulator
+  /// URL in [AppEnvironment.dev]).
+  static String get cloudFunctionsBaseUrl => resolveCloudFunctionsBaseUrl(
+    environment: environment,
+    override: _cloudFunctionsBaseUrlOverride,
+  );
 
   /// Relying Party ID (domain) used for WebAuthn Passkey PRF operations.
   ///
@@ -27,6 +40,48 @@ class AppConfig {
     r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$',
   );
   static final RegExp _allDigitsRegex = RegExp(r'^[0-9]+$');
+
+  /// Resolves and validates the Cloud Functions HTTPS base URL from an optional
+  /// build-time [override] and active [environment], stripping trailing slashes.
+  ///
+  /// Requires `https` in all environments except `http://localhost` /
+  /// `http://127.0.0.1` in [AppEnvironment.dev].
+  static String resolveCloudFunctionsBaseUrl({
+    required AppEnvironment environment,
+    String override = '',
+  }) {
+    final rawTrimmed = override.trim();
+    if (rawTrimmed.isEmpty) {
+      return switch (environment) {
+        AppEnvironment.prod =>
+          'https://us-central1-petal-count-prod.cloudfunctions.net',
+        AppEnvironment.dev =>
+          'https://us-central1-petal-count-dev.cloudfunctions.net',
+      };
+    }
+    final trimmed = rawTrimmed.replaceFirst(RegExp(r'/+$'), '');
+
+    final uri = Uri.tryParse(trimmed);
+    final isHttps = uri != null && uri.scheme == 'https' && uri.host.isNotEmpty;
+    final isDevLoopbackHttp =
+        environment == AppEnvironment.dev &&
+        uri != null &&
+        uri.scheme == 'http' &&
+        (uri.host == 'localhost' || uri.host == '127.0.0.1');
+    if (uri == null ||
+        uri.hasQuery ||
+        uri.hasFragment ||
+        uri.userInfo.isNotEmpty ||
+        (!isHttps && !isDevLoopbackHttp)) {
+      throw ArgumentError.value(
+        override,
+        'CLOUD_FUNCTIONS_BASE_URL',
+        'Must be a valid https:// base URL without query or fragment '
+            '(http://localhost is allowed in dev).',
+      );
+    }
+    return trimmed;
+  }
 
   /// Resolves and validates the WebAuthn Relying Party ID from an optional
   /// build-time [override] and active [environment], normalizing case and

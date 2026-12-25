@@ -5,6 +5,7 @@ import 'package:functions/src/interop/firebase_admin.dart';
 import 'package:functions/src/interop/firebase_functions.dart';
 import 'package:functions/src/interop/node_interop.dart';
 import 'package:functions/src/reminders.dart';
+import 'package:functions/src/webauthn/webauthn_rp.dart';
 
 DateTime? _parseJsDate(dynamic rawNow) {
   if (rawNow == null) return null;
@@ -97,6 +98,36 @@ void main() {
   exportFunction(
     'onCycleWriteNotifyCollaborators',
     onCycleWriteNotifyCollaboratorsFn,
+  );
+
+  // 3b. Authenticated WebAuthn Passkey PRF Relying Party HTTPS endpoints
+  final webAuthnOptions = <String, dynamic>{
+    'cors': WebAuthnRpConfig.fromEnv().allowedCorsOrigins,
+    'memory': '256MiB',
+  };
+  exportFunction(
+    'webAuthnRegisterOptions',
+    onRequest(webAuthnOptions, (req, res) async {
+      await handleWebAuthnRegisterOptions(req, res);
+    }),
+  );
+  exportFunction(
+    'webAuthnRegisterVerify',
+    onRequest(webAuthnOptions, (req, res) async {
+      await handleWebAuthnRegisterVerify(req, res);
+    }),
+  );
+  exportFunction(
+    'webAuthnAuthOptions',
+    onRequest(webAuthnOptions, (req, res) async {
+      await handleWebAuthnAuthOptions(req, res);
+    }),
+  );
+  exportFunction(
+    'webAuthnAuthVerify',
+    onRequest(webAuthnOptions, (req, res) async {
+      await handleWebAuthnAuthVerify(req, res);
+    }),
   );
 
   // 4. Direct helper exports for testing & interop verification parity

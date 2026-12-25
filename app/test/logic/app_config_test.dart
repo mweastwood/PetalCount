@@ -128,5 +128,56 @@ void main() {
         }
       },
     );
+
+    test(
+      'resolveCloudFunctionsBaseUrl returns flavor defaults and validates overrides',
+      () {
+        expect(
+          AppConfig.resolveCloudFunctionsBaseUrl(
+            environment: AppEnvironment.dev,
+          ),
+          'https://us-central1-petal-count-dev.cloudfunctions.net',
+        );
+        expect(
+          AppConfig.resolveCloudFunctionsBaseUrl(
+            environment: AppEnvironment.prod,
+          ),
+          'https://us-central1-petal-count-prod.cloudfunctions.net',
+        );
+        expect(
+          AppConfig.resolveCloudFunctionsBaseUrl(
+            environment: AppEnvironment.prod,
+            override: 'https://api.petalcount.app///',
+          ),
+          'https://api.petalcount.app',
+        );
+        expect(
+          AppConfig.resolveCloudFunctionsBaseUrl(
+            environment: AppEnvironment.dev,
+            override: 'http://localhost:5001/petal-count-dev/us-central1',
+          ),
+          'http://localhost:5001/petal-count-dev/us-central1',
+        );
+
+        for (final invalid in [
+          'http://localhost:5001/petal-count-prod/us-central1',
+          'http://example.com',
+          'https://api.petalcount.app?foo=bar',
+          'https://api.petalcount.app#frag',
+          'https://user:pass@api.petalcount.app',
+          '///',
+          'not-a-url',
+        ]) {
+          expect(
+            () => AppConfig.resolveCloudFunctionsBaseUrl(
+              environment: AppEnvironment.prod,
+              override: invalid,
+            ),
+            throwsArgumentError,
+            reason: 'Expected "$invalid" to be rejected',
+          );
+        }
+      },
+    );
   });
 }

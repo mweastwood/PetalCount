@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:dynamic_color/dynamic_color.dart';
 
@@ -5,6 +7,8 @@ import 'logic/logic.dart';
 import 'screens/login_screen.dart';
 import 'screens/chart_selection_screen.dart';
 import 'screens/dashboard_screen.dart';
+import 'screens/security/key_setup_screen.dart';
+import 'screens/security/key_unlock_screen.dart';
 import 'widgets/app_lock_gate.dart';
 
 void main() async {
@@ -83,7 +87,8 @@ class _PetalCountAppState extends State<PetalCountApp> {
 
 class AuthGate extends StatefulWidget {
   final DateTime? todayOverride;
-  const AuthGate({super.key, this.todayOverride});
+  final KeyManagerService? keyManager;
+  const AuthGate({super.key, this.todayOverride, this.keyManager});
 
   @override
   State<AuthGate> createState() => _AuthGateState();
@@ -91,20 +96,44 @@ class AuthGate extends StatefulWidget {
 
 class _AuthGateState extends State<AuthGate> {
   String? _lastSignedInUid;
+  String? _inFlightSyncUid;
 
-  void _clearCloudKeysOnAuthDrop() {
-    Services.keyStore.clearCloudKeys().catchError((Object e, StackTrace st) {
-      Services.logger.error(
-        'Failed to clear cached cloud keys after auth state drop',
-        category: 'security',
-        error: e,
-        stackTrace: st,
-      );
+  KeyManagerService get _keyManager => widget.keyManager ?? Services.keyManager;
+
+  void _clearCloudKeysOnAuthDrop({bool lockKeyManager = true}) {
+    if (lockKeyManager && _keyManager.isEnforced) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _lastSignedInUid != null) return;
+        _keyManager.lock();
+      });
+    }
+    unawaited(Services.clearCloudKeysTracked());
+  }
+
+  void _scheduleKeySync(String uid, {bool clearPreviousCloudKeys = false}) {
+    _inFlightSyncUid = uid;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      try {
+        if (!mounted || _inFlightSyncUid != uid) return;
+        if (clearPreviousCloudKeys) {
+          await Services.clearCloudKeysTracked();
+        } else {
+          await Services.awaitPendingCloudKeyClear();
+        }
+        if (!mounted || _inFlightSyncUid != uid) return;
+        await _keyManager.syncForUser(uid);
+      } finally {
+        if (_inFlightSyncUid == uid) {
+          _inFlightSyncUid = null;
+        }
+      }
     });
   }
 
   @override
   Widget build(BuildContext context) {
+    final keyManager = _keyManager;
+
     return StreamBuilder(
       stream: Services.db.authStateChanges,
       builder: (context, snapshot) {
@@ -118,19 +147,148 @@ class _AuthGateState extends State<AuthGate> {
         if (user == null) {
           if (_lastSignedInUid != null) {
             _lastSignedInUid = null;
+            _inFlightSyncUid = null;
             _clearCloudKeysOnAuthDrop();
           }
           return const LoginScreen();
         }
+
+        final switchedAccount =
+            _lastSignedInUid != null && _lastSignedInUid != user.uid;
         _lastSignedInUid = user.uid;
 
-        final chartId = Services.db.currentChartId;
-        if (chartId == null) {
-          return const ChartSelectionScreen();
+        if (keyManager.isEnforced) {
+          if (switchedAccount ||
+              (_inFlightSyncUid != user.uid &&
+                  keyManager.activeUserId != user.uid)) {
+            _scheduleKeySync(user.uid, clearPreviousCloudKeys: switchedAccount);
+          }
+
+          return ListenableBuilder(
+            listenable: keyManager,
+            builder: (context, _) {
+              // If keyManager was locked (e.g. db.signOut() failed after lock()),
+              // re-trigger sync instead of wedging on an infinite spinner.
+              if (keyManager.activeUserId != user.uid &&
+                  _inFlightSyncUid != user.uid) {
+                _scheduleKeySync(user.uid);
+              }
+              if (keyManager.activeUserId != user.uid ||
+                  keyManager.status == UserKeyStatus.loading) {
+                return const Scaffold(
+                  body: Center(child: CircularProgressIndicator()),
+                );
+              }
+
+              switch (keyManager.status) {
+                case UserKeyStatus.needsSetup:
+                  return KeySetupScreen(
+                    key: ValueKey('key_setup_${user.uid}'),
+                    userId: user.uid,
+                    userEmail: user.email,
+                    keyManager: keyManager,
+                  );
+                case UserKeyStatus.needsUnlock:
+                  return KeyUnlockScreen(
+                    key: ValueKey('key_unlock_${user.uid}'),
+                    userId: user.uid,
+                    userEmail: user.email,
+                    keyManager: keyManager,
+                  );
+                case UserKeyStatus.error:
+                  return _KeySyncErrorScreen(
+                    message:
+                        keyManager.lastErrorMessage ??
+                        'Could not verify your encryption keys.',
+                    onRetry: () => keyManager.syncForUser(user.uid),
+                    onSignOut: Services.signOut,
+                  );
+                case UserKeyStatus.unlocked:
+                case UserKeyStatus.notRequired:
+                  break;
+                case UserKeyStatus.loading:
+                  return const Scaffold(
+                    body: Center(child: CircularProgressIndicator()),
+                  );
+              }
+
+              return _buildSignedInDestination();
+            },
+          );
         }
 
-        return DashboardScreen(todayOverride: widget.todayOverride);
+        return _buildSignedInDestination();
       },
+    );
+  }
+
+  Widget _buildSignedInDestination() {
+    final chartId = Services.db.currentChartId;
+    if (chartId == null) {
+      return const ChartSelectionScreen();
+    }
+
+    return DashboardScreen(todayOverride: widget.todayOverride);
+  }
+}
+
+class _KeySyncErrorScreen extends StatelessWidget {
+  final String message;
+  final VoidCallback onRetry;
+  final Future<void> Function() onSignOut;
+
+  const _KeySyncErrorScreen({
+    required this.message,
+    required this.onRetry,
+    required this.onSignOut,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Encryption Status'),
+        automaticallyImplyLeading: false,
+      ),
+      body: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.cloud_off_outlined,
+                  size: 56,
+                  color: theme.colorScheme.error,
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  message,
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodyLarge,
+                ),
+                const SizedBox(height: 24),
+                FilledButton.icon(
+                  key: const Key('key_sync_retry_button'),
+                  onPressed: onRetry,
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('Retry'),
+                ),
+                const SizedBox(height: 12),
+                TextButton.icon(
+                  key: const Key('key_sync_sign_out_button'),
+                  onPressed: onSignOut,
+                  icon: const Icon(Icons.logout),
+                  label: const Text('Sign Out'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

@@ -103,6 +103,15 @@ abstract class FirestoreDatabase {
   Future<List<DocumentSnapshot>> getAll(List<DocumentReference> refs);
   WriteBatch batch();
   Future<void> recursiveDelete(DocumentReference ref);
+
+  /// Atomically reads and deletes [ref] (using a Firestore transaction when
+  /// supported) so single-use documents like WebAuthn challenges cannot be
+  /// replayed concurrently. Returns `null` if the document does not exist.
+  Future<DocumentSnapshot?> consumeDocument(DocumentReference ref);
+
+  /// Atomically creates [ref] with [data] only if it does not already exist.
+  /// Returns `true` if created, or `false` if a document already exists.
+  Future<bool> createDocument(DocumentReference ref, Map<String, dynamic> data);
   dynamic get rawDb => null;
 }
 
