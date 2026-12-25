@@ -124,6 +124,17 @@ class MockFirestoreDatabase implements FirestoreDatabase {
     await ref.delete();
     return snap;
   }
+
+  @override
+  Future<bool> createDocument(
+    DocumentReference ref,
+    Map<String, dynamic> data,
+  ) async {
+    final snap = await ref.get();
+    if (snap.exists && snap.data() != null) return false;
+    await ref.set(data);
+    return true;
+  }
 }
 
 class MockCollectionReference extends MockQuery implements CollectionReference {

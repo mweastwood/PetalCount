@@ -21,6 +21,8 @@ class _MockPasskeyPrfService implements PasskeyPrfService {
     required String idToken,
     String? rpId,
     String? displayName,
+    String? replaceCredentialId,
+    bool allowReplace = false,
   }) async {
     return registrationOutcome ??
         const PasskeyPrfRegistrationOutcome(

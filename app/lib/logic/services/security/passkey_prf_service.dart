@@ -120,6 +120,8 @@ abstract class WebAuthnRpClient {
     required String idToken,
     required String rpId,
     String? displayName,
+    String? replaceCredentialId,
+    bool allowReplace = false,
   });
 
   Future<WebAuthnRegistrationVerification> verifyRegistration({
@@ -168,6 +170,8 @@ class HttpWebAuthnRpClient implements WebAuthnRpClient {
     required String idToken,
     required String rpId,
     String? displayName,
+    String? replaceCredentialId,
+    bool allowReplace = false,
   }) async {
     final json = await _postJson(
       endpoint: 'webAuthnRegisterOptions',
@@ -176,6 +180,10 @@ class HttpWebAuthnRpClient implements WebAuthnRpClient {
         'rpId': rpId,
         if (displayName != null && displayName.trim().isNotEmpty)
           'displayName': displayName.trim(),
+        if (replaceCredentialId != null &&
+            replaceCredentialId.trim().isNotEmpty)
+          'replaceCredentialId': replaceCredentialId.trim(),
+        if (allowReplace) 'allowReplace': true,
       },
     );
     final options = _requireMap(json['options'], 'options');
@@ -439,6 +447,8 @@ abstract class PasskeyPrfService {
     required String idToken,
     String? rpId,
     String? displayName,
+    String? replaceCredentialId,
+    bool allowReplace = false,
   });
 
   /// Authenticates with an existing Passkey, verifies the assertion with the
@@ -458,6 +468,7 @@ abstract class PasskeyPrfService {
 /// (`PasskeyAuthenticator`) and [WebAuthnRpClient].
 class PluginPasskeyPrfService implements PasskeyPrfService {
   final WebAuthnRpClient _rpClient;
+  final bool _ownsRpClient;
   final PasskeyAuthenticator _authenticator;
   final Future<bool> Function()? _availabilityCheck;
   final AppLogger? logger;
@@ -468,6 +479,7 @@ class PluginPasskeyPrfService implements PasskeyPrfService {
     this._availabilityCheck,
     this.logger,
   }) : _rpClient = rpClient ?? HttpWebAuthnRpClient(),
+       _ownsRpClient = rpClient == null,
        _authenticator = authenticator ?? PasskeyAuthenticator();
 
   @override
@@ -517,6 +529,8 @@ class PluginPasskeyPrfService implements PasskeyPrfService {
     required String idToken,
     String? rpId,
     String? displayName,
+    String? replaceCredentialId,
+    bool allowReplace = false,
   }) async {
     final effectiveRpId = rpId ?? AppConfig.webAuthnRpId;
     try {
@@ -524,6 +538,8 @@ class PluginPasskeyPrfService implements PasskeyPrfService {
         idToken: idToken,
         rpId: effectiveRpId,
         displayName: displayName,
+        replaceCredentialId: replaceCredentialId,
+        allowReplace: allowReplace,
       );
       final request = RegisterRequestType.fromJson(challenge.options);
       final regResponse = await _authenticator.register(request);
@@ -597,6 +613,13 @@ class PluginPasskeyPrfService implements PasskeyPrfService {
       return const PasskeyPrfRegistrationOutcome(
         status: PasskeyPrfStatus.cancelled,
         errorMessage: 'Passkey setup was cancelled.',
+      );
+    } on ExcludeCredentialsCanNotBeRegisteredException {
+      return const PasskeyPrfRegistrationOutcome(
+        status: PasskeyPrfStatus.failed,
+        errorMessage:
+            'A Passkey is already registered on this device. Retry Passkey '
+            'setup or continue with your Recovery Key.',
       );
     } on DeviceNotSupportedException {
       return const PasskeyPrfRegistrationOutcome(
@@ -824,7 +847,9 @@ class PluginPasskeyPrfService implements PasskeyPrfService {
 
   @override
   void dispose() {
-    _rpClient.dispose();
+    if (_ownsRpClient) {
+      _rpClient.dispose();
+    }
   }
 }
 
@@ -842,6 +867,8 @@ class UnsupportedPasskeyPrfService implements PasskeyPrfService {
     required String idToken,
     String? rpId,
     String? displayName,
+    String? replaceCredentialId,
+    bool allowReplace = false,
   }) async {
     return const PasskeyPrfRegistrationOutcome(
       status: PasskeyPrfStatus.passkeysUnavailable,

@@ -5,6 +5,7 @@ import 'package:functions/src/interop/firebase_admin.dart';
 import 'package:functions/src/interop/firebase_functions.dart';
 import 'package:functions/src/interop/node_interop.dart';
 import 'package:functions/src/reminders.dart';
+import 'package:functions/src/webauthn/webauthn_rp.dart';
 
 DateTime? _parseJsDate(dynamic rawNow) {
   if (rawNow == null) return null;
@@ -100,8 +101,8 @@ void main() {
   );
 
   // 3b. Authenticated WebAuthn Passkey PRF Relying Party HTTPS endpoints
-  const webAuthnOptions = <String, dynamic>{
-    'cors': true,
+  final webAuthnOptions = <String, dynamic>{
+    'cors': WebAuthnRpConfig.fromEnv().allowedCorsOrigins,
     'memory': '256MiB',
   };
   exportFunction(

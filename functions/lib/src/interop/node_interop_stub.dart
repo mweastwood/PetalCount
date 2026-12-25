@@ -152,6 +152,21 @@ Future<Uint8List> sha256Bytes(List<int> data) async {
   return Uint8List.fromList(digest.bytes);
 }
 
+Future<bool> validateWebAuthnPublicKey({
+  required Map<String, dynamic> jwk,
+  required int coseAlg,
+}) async {
+  return switch (coseAlg) {
+    -7 => jwk['kty'] == 'EC' &&
+        jwk['crv'] == 'P-256' &&
+        jwk['x'] is String &&
+        jwk['y'] is String,
+    -257 => jwk['kty'] == 'RSA' && jwk['n'] is String && jwk['e'] is String,
+    -8 => jwk['kty'] == 'OKP' && jwk['crv'] == 'Ed25519' && jwk['x'] is String,
+    _ => false,
+  };
+}
+
 Future<bool> verifyWebAuthnSignature({
   required Map<String, dynamic> jwk,
   required int coseAlg,

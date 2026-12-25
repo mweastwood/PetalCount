@@ -293,11 +293,38 @@ Future<void> handleWebAuthnRegisterOptions(
           message: 'Missing required string field "rpId".',
         );
       }
-      final displayName = body['displayName'] as String?;
+      final rawDisplayName = body['displayName'];
+      if (rawDisplayName != null &&
+          (rawDisplayName is! String || rawDisplayName.trim().length > 128)) {
+        throw const WebAuthnRpException(
+          statusCode: 400,
+          code: 'invalid_parameter',
+          message:
+              'Optional field "displayName" must be a string <= 128 chars.',
+        );
+      }
+      final rawReplaceCredId = body['replaceCredentialId'];
+      if (rawReplaceCredId != null && rawReplaceCredId is! String) {
+        throw const WebAuthnRpException(
+          statusCode: 400,
+          code: 'invalid_parameter',
+          message: 'Optional field "replaceCredentialId" must be a string.',
+        );
+      }
+      final rawAllowReplace = body['allowReplace'];
+      if (rawAllowReplace != null && rawAllowReplace is! bool) {
+        throw const WebAuthnRpException(
+          statusCode: 400,
+          code: 'invalid_parameter',
+          message: 'Optional field "allowReplace" must be a boolean.',
+        );
+      }
       return rp.createRegistrationOptions(
         user: user,
         rpId: rawRpId,
-        displayName: displayName,
+        displayName: rawDisplayName as String?,
+        replaceCredentialId: rawReplaceCredId as String?,
+        allowReplace: rawAllowReplace == true,
       );
     },
   );

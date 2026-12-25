@@ -10,6 +10,11 @@ import 'package:share_plus/share_plus.dart';
 
 import '../web_download_helper.dart';
 
+/// Callback used to share an exported temporary recovery kit file on
+/// non-web platforms (injectable for deterministic unit tests).
+typedef RecoveryKitShareHandler =
+    Future<void> Function(String filePath, String mimeType, String subject);
+
 /// Generates downloadable/printable Recovery Key kits (plain-text `.txt` and
 /// printable QR-code `.pdf`) for zero-knowledge E2EE onboarding.
 class RecoveryKitExportService {
@@ -169,11 +174,14 @@ class RecoveryKitExportService {
   }
 
   /// Downloads (Web) or opens the platform share sheet (Mobile/Desktop) for a
-  /// plain-text `.txt` Recovery Key file.
+  /// plain-text `.txt` Recovery Key file, zeroing memory buffers and wiping
+  /// temporary files on disk once sharing completes.
   static Future<void> exportPlainTextKit({
     required String formattedRecoveryKey,
     String? accountEmail,
     DateTime? generatedAt,
+    @visibleForTesting Directory? tempDirectoryOverride,
+    @visibleForTesting RecoveryKitShareHandler? shareHandlerOverride,
   }) async {
     final text = buildPlainTextRecoveryKit(
       formattedRecoveryKey: formattedRecoveryKey,
@@ -181,51 +189,98 @@ class RecoveryKitExportService {
       generatedAt: generatedAt,
     );
     final bytes = Uint8List.fromList(utf8.encode(text));
-    const filename = 'PetalCount_Recovery_Key.txt';
-
-    if (kIsWeb) {
-      downloadFileWeb(bytes, filename, mimeType: 'text/plain;charset=utf-8');
-      return;
-    }
-
-    final tempDir = await getTemporaryDirectory();
-    final file = File('${tempDir.path}/$filename');
-    await file.writeAsBytes(bytes, flush: true);
-    await SharePlus.instance.share(
-      ShareParams(
-        files: [XFile(file.path, mimeType: 'text/plain')],
+    try {
+      await _exportSensitiveBytes(
+        bytes: bytes,
+        baseName: 'PetalCount_Recovery_Key',
+        extension: 'txt',
+        mimeType: 'text/plain;charset=utf-8',
+        shareMimeType: 'text/plain',
         subject: 'PetalCount Recovery Key',
-      ),
-    );
+        tempDirectoryOverride: tempDirectoryOverride,
+        shareHandlerOverride: shareHandlerOverride,
+      );
+    } finally {
+      bytes.fillRange(0, bytes.length, 0);
+    }
   }
 
   /// Downloads (Web) or opens the platform share/print sheet (Mobile/Desktop)
-  /// for a printable PDF Recovery Key kit with QR code.
+  /// for a printable PDF Recovery Key kit with QR code, zeroing memory buffers
+  /// and wiping temporary files on disk once sharing completes.
   static Future<void> exportPdfKit({
     required String formattedRecoveryKey,
     String? accountEmail,
     DateTime? generatedAt,
+    @visibleForTesting Directory? tempDirectoryOverride,
+    @visibleForTesting RecoveryKitShareHandler? shareHandlerOverride,
   }) async {
     final bytes = await generateRecoveryKitPdfBytes(
       formattedRecoveryKey: formattedRecoveryKey,
       accountEmail: accountEmail,
       generatedAt: generatedAt,
     );
-    const filename = 'PetalCount_Recovery_Key.pdf';
+    try {
+      await _exportSensitiveBytes(
+        bytes: bytes,
+        baseName: 'PetalCount_Recovery_Key',
+        extension: 'pdf',
+        mimeType: 'application/pdf',
+        shareMimeType: 'application/pdf',
+        subject: 'PetalCount Printable Recovery Key',
+        tempDirectoryOverride: tempDirectoryOverride,
+        shareHandlerOverride: shareHandlerOverride,
+      );
+    } finally {
+      bytes.fillRange(0, bytes.length, 0);
+    }
+  }
 
-    if (kIsWeb) {
-      downloadFileWeb(bytes, filename, mimeType: 'application/pdf');
+  static Future<void> _exportSensitiveBytes({
+    required Uint8List bytes,
+    required String baseName,
+    required String extension,
+    required String mimeType,
+    required String shareMimeType,
+    required String subject,
+    Directory? tempDirectoryOverride,
+    RecoveryKitShareHandler? shareHandlerOverride,
+  }) async {
+    if (kIsWeb && tempDirectoryOverride == null) {
+      downloadFileWeb(bytes, '$baseName.$extension', mimeType: mimeType);
       return;
     }
 
-    final tempDir = await getTemporaryDirectory();
-    final file = File('${tempDir.path}/$filename');
-    await file.writeAsBytes(bytes, flush: true);
-    await SharePlus.instance.share(
-      ShareParams(
-        files: [XFile(file.path, mimeType: 'application/pdf')],
-        subject: 'PetalCount Printable Recovery Key',
-      ),
-    );
+    final tempDir = tempDirectoryOverride ?? await getTemporaryDirectory();
+    final uniqueSuffix = PetalCrypto.generateOpaqueDocId().substring(0, 8);
+    final file = File('${tempDir.path}/${baseName}_$uniqueSuffix.$extension');
+    try {
+      await file.writeAsBytes(bytes, flush: true);
+      if (shareHandlerOverride != null) {
+        await shareHandlerOverride(file.path, shareMimeType, subject);
+      } else {
+        await SharePlus.instance.share(
+          ShareParams(
+            files: [XFile(file.path, mimeType: shareMimeType)],
+            subject: subject,
+          ),
+        );
+      }
+    } finally {
+      await _secureDeleteTempFile(file, bytes.length);
+    }
+  }
+
+  static Future<void> _secureDeleteTempFile(File file, int length) async {
+    try {
+      if (await file.exists()) {
+        if (length > 0) {
+          await file.writeAsBytes(Uint8List(length), flush: true);
+        }
+        await file.delete();
+      }
+    } catch (_) {
+      // Best-effort cleanup; ignore OS race if file was already removed.
+    }
   }
 }

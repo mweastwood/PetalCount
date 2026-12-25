@@ -313,6 +313,11 @@ ParsedAuthenticatorData parseAuthenticatorData(
       'Registration authenticatorData is missing attested credential data.',
     );
   }
+  if (!requireAttestedCredentialData && hasAt) {
+    throw const WebAuthnFormatException(
+      'Assertion authenticatorData must not include attested credential data.',
+    );
+  }
 
   var cursor = 37;
   Uint8List? aaguid;
@@ -386,11 +391,13 @@ ParsedAuthenticatorData parseAuthenticatorData(
   );
 }
 
+bool _isAllZeroBytes(Uint8List bytes) => bytes.every((b) => b == 0);
+
 /// Converts a decoded CBOR COSE Key map into a normalized [CosePublicKey].
 ///
 /// Supports:
 /// - ES256 (`kty: 2`, `alg: -7`, `crv: 1` P-256)
-/// - RS256 (`kty: 3`, `alg: -257`, >=2048-bit modulus)
+/// - RS256 (`kty: 3`, `alg: -257`, unpadded >=2048-bit modulus & odd exponent >= 3)
 /// - EdDSA (`kty: 1`, `alg: -8`, `crv: 6` Ed25519)
 CosePublicKey parseCosePublicKey(Map<Object?, Object?> coseMap) {
   final kty = coseMap[1];
@@ -407,9 +414,10 @@ CosePublicKey parseCosePublicKey(Map<Object?, Object?> coseMap) {
     if (x is! Uint8List ||
         x.length != 32 ||
         y is! Uint8List ||
-        y.length != 32) {
+        y.length != 32 ||
+        (_isAllZeroBytes(x) && _isAllZeroBytes(y))) {
       throw const WebAuthnFormatException(
-        'Invalid P-256 coordinate lengths in COSE key.',
+        'Invalid P-256 coordinate values in COSE key.',
       );
     }
     return CosePublicKey(
@@ -424,16 +432,28 @@ CosePublicKey parseCosePublicKey(Map<Object?, Object?> coseMap) {
   }
 
   if (kty == 3 && alg == -257) {
-    // RSA / RS256
+    // RSA / RS256 — enforce minimal big-endian encoding (no leading 0x00),
+    // true >=2048-bit modulus, and odd public exponent >= 3.
     final n = coseMap[-1];
     final e = coseMap[-2];
-    if (n is! Uint8List || n.length < 256 || n.length > 512) {
+    if (n is! Uint8List ||
+        n.length < 256 ||
+        n.length > 512 ||
+        n[0] == 0x00 ||
+        (n.length == 256 && n[0] < 0x80)) {
       throw const WebAuthnFormatException(
-        'RSA modulus must be between 2048 and 4096 bits.',
+        'RSA modulus must be an unpadded 2048-to-4096-bit integer.',
       );
     }
-    if (e is! Uint8List || e.isEmpty || e.length > 8) {
-      throw const WebAuthnFormatException('Invalid RSA public exponent.');
+    if (e is! Uint8List ||
+        e.isEmpty ||
+        e.length > 8 ||
+        e[0] == 0x00 ||
+        (e.last & 1) == 0 ||
+        (e.length == 1 && e[0] < 3)) {
+      throw const WebAuthnFormatException(
+        'RSA public exponent must be an unpadded odd integer >= 3.',
+      );
     }
     return CosePublicKey(
       coseAlg: -257,
@@ -452,9 +472,9 @@ CosePublicKey parseCosePublicKey(Map<Object?, Object?> coseMap) {
     if (crv != 6) {
       throw WebAuthnFormatException('Unsupported OKP curve: $crv.');
     }
-    if (x is! Uint8List || x.length != 32) {
+    if (x is! Uint8List || x.length != 32 || _isAllZeroBytes(x)) {
       throw const WebAuthnFormatException(
-        'Invalid Ed25519 public key length in COSE key.',
+        'Invalid Ed25519 public key in COSE key.',
       );
     }
     return CosePublicKey(

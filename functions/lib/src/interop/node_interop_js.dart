@@ -145,12 +145,40 @@ Future<Uint8List> sha256Bytes(List<int> data) async {
   return Uint8List.fromList(base64Decode(b64));
 }
 
+bool _jwkMatchesCoseAlg(Map<String, dynamic> jwk, int coseAlg) {
+  return switch (coseAlg) {
+    -7 => jwk['kty'] == 'EC' && jwk['crv'] == 'P-256',
+    -257 => jwk['kty'] == 'RSA',
+    -8 => jwk['kty'] == 'OKP' && jwk['crv'] == 'Ed25519',
+    _ => false,
+  };
+}
+
+Future<bool> validateWebAuthnPublicKey({
+  required Map<String, dynamic> jwk,
+  required int coseAlg,
+}) async {
+  if (!_jwkMatchesCoseAlg(jwk, coseAlg)) return false;
+  try {
+    final parsedJwk = js.context['JSON'].callMethod('parse', [jsonEncode(jwk)]);
+    final keyInput = js.JsObject.jsify({
+      'key': parsedJwk,
+      'format': 'jwk',
+    });
+    _crypto.callMethod('createPublicKey', [keyInput]);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
 Future<bool> verifyWebAuthnSignature({
   required Map<String, dynamic> jwk,
   required int coseAlg,
   required List<int> signedData,
   required List<int> signature,
 }) async {
+  if (!_jwkMatchesCoseAlg(jwk, coseAlg)) return false;
   try {
     final String? digestAlg = switch (coseAlg) {
       -7 => 'sha256', // ES256 (ECDSA P-256 + SHA-256)

@@ -21,14 +21,33 @@ var PasskeyAuthenticator = (function (exports) {
   }
 
   function bufferToBase64url(buffer) {
-    const bytes = buffer instanceof Uint8Array
-      ? buffer
-      : new Uint8Array(buffer instanceof ArrayBuffer ? buffer : buffer.buffer);
+    let bytes;
+    if (buffer instanceof Uint8Array) {
+      bytes = buffer;
+    } else if (ArrayBuffer.isView(buffer)) {
+      bytes = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+    } else {
+      bytes = new Uint8Array(buffer);
+    }
     let binary = '';
     for (let i = 0; i < bytes.length; i++) {
       binary += String.fromCharCode(bytes[i]);
     }
     return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+
+  function mapCredentialDescriptor(cred) {
+    const mapped = {
+      type: cred.type,
+      id: base64urlToBuffer(cred.id),
+    };
+    if (Array.isArray(cred.transports) && cred.transports.length > 0) {
+      mapped.transports = cred.transports.filter((t) => typeof t === 'string' && t.length > 0);
+      if (mapped.transports.length === 0) {
+        delete mapped.transports;
+      }
+    }
+    return mapped;
   }
 
   function createRequestFromJSON(typedParams) {
@@ -43,27 +62,32 @@ var PasskeyAuthenticator = (function (exports) {
       challenge: base64urlToBuffer(pk.challenge),
       pubKeyCredParams: pk.pubKeyCredParams,
     };
-    if (pk.timeout !== undefined) publicKey.timeout = pk.timeout;
-    if (pk.authenticatorSelection !== undefined) {
+    if (pk.timeout != null) publicKey.timeout = pk.timeout;
+    if (pk.authenticatorSelection != null) {
       publicKey.authenticatorSelection = pk.authenticatorSelection;
     }
-    if (pk.attestation !== undefined) publicKey.attestation = pk.attestation;
-    if (Array.isArray(pk.excludeCredentials)) {
-      publicKey.excludeCredentials = pk.excludeCredentials.map((cred) => ({
-        ...cred,
-        id: base64urlToBuffer(cred.id),
-      }));
+    if (pk.attestation != null) publicKey.attestation = pk.attestation;
+    if (Array.isArray(pk.excludeCredentials) && pk.excludeCredentials.length > 0) {
+      publicKey.excludeCredentials = pk.excludeCredentials.map(mapCredentialDescriptor);
     }
     const req = { publicKey };
-    if (typedParams.signal) req.signal = typedParams.signal;
+    if (typedParams.signal != null) req.signal = typedParams.signal;
     return req;
   }
 
   function createResponseToJSON(credential) {
     const response = credential.response;
-    const transports = typeof response.getTransports === 'function'
-      ? response.getTransports()
-      : [];
+    let transports = [];
+    if (typeof response.getTransports === 'function') {
+      try {
+        const raw = response.getTransports();
+        if (Array.isArray(raw)) {
+          transports = raw.filter((t) => typeof t === 'string');
+        }
+      } catch (_) {
+        transports = [];
+      }
+    }
     const out = {
       id: credential.id,
       rawId: bufferToBase64url(credential.rawId),
@@ -75,7 +99,7 @@ var PasskeyAuthenticator = (function (exports) {
       },
       clientExtensionResults: {},
     };
-    if (credential.authenticatorAttachment) {
+    if (credential.authenticatorAttachment != null) {
       out.authenticatorAttachment = credential.authenticatorAttachment;
     }
     return out;
@@ -86,20 +110,17 @@ var PasskeyAuthenticator = (function (exports) {
     const publicKey = {
       challenge: base64urlToBuffer(pk.challenge),
     };
-    if (pk.timeout !== undefined) publicKey.timeout = pk.timeout;
-    if (pk.rpId !== undefined) publicKey.rpId = pk.rpId;
-    if (pk.userVerification !== undefined) {
+    if (pk.timeout != null) publicKey.timeout = pk.timeout;
+    if (pk.rpId != null) publicKey.rpId = pk.rpId;
+    if (pk.userVerification != null) {
       publicKey.userVerification = pk.userVerification;
     }
-    if (Array.isArray(pk.allowCredentials)) {
-      publicKey.allowCredentials = pk.allowCredentials.map((cred) => ({
-        ...cred,
-        id: base64urlToBuffer(cred.id),
-      }));
+    if (Array.isArray(pk.allowCredentials) && pk.allowCredentials.length > 0) {
+      publicKey.allowCredentials = pk.allowCredentials.map(mapCredentialDescriptor);
     }
     const req = { publicKey };
-    if (typedParams.mediation !== undefined) req.mediation = typedParams.mediation;
-    if (typedParams.signal) req.signal = typedParams.signal;
+    if (typedParams.mediation != null) req.mediation = typedParams.mediation;
+    if (typedParams.signal != null) req.signal = typedParams.signal;
     return req;
   }
 
@@ -119,22 +140,40 @@ var PasskeyAuthenticator = (function (exports) {
       },
       clientExtensionResults: {},
     };
-    if (credential.authenticatorAttachment) {
+    if (credential.authenticatorAttachment != null) {
       out.authenticatorAttachment = credential.authenticatorAttachment;
     }
     return out;
   }
 
   function applyPrfInput(publicKey, extensions) {
-    const evalInput = extensions && extensions.prf && extensions.prf.eval;
-    if (!evalInput || !evalInput.first) {
+    const prfInput = extensions && extensions.prf;
+    if (!prfInput) {
       return;
     }
-    const prf = {
-      eval: { first: base64urlToBuffer(evalInput.first) },
-    };
-    if (evalInput.second) {
-      prf.eval.second = base64urlToBuffer(evalInput.second);
+    const prf = {};
+    if (prfInput.eval && prfInput.eval.first) {
+      prf.eval = { first: base64urlToBuffer(prfInput.eval.first) };
+      if (prfInput.eval.second) {
+        prf.eval.second = base64urlToBuffer(prfInput.eval.second);
+      }
+    }
+    if (prfInput.evalByCredential && typeof prfInput.evalByCredential === 'object') {
+      const mapped = {};
+      for (const [credId, values] of Object.entries(prfInput.evalByCredential)) {
+        if (values && values.first) {
+          mapped[credId] = { first: base64urlToBuffer(values.first) };
+          if (values.second) {
+            mapped[credId].second = base64urlToBuffer(values.second);
+          }
+        }
+      }
+      if (Object.keys(mapped).length > 0) {
+        prf.evalByCredential = mapped;
+      }
+    }
+    if (!prf.eval && !prf.evalByCredential) {
+      return;
     }
     publicKey.extensions = Object.assign({}, publicKey.extensions || {}, { prf });
   }
@@ -170,7 +209,7 @@ var PasskeyAuthenticator = (function (exports) {
       this.details = details;
     }
     static fromDOMException(error) {
-      if (error.name === 'NotAllowedError') {
+      if (error.name === 'NotAllowedError' || error.name === 'AbortError') {
         return PlatformError.cancelled();
       }
       return new PlatformError(error.name, error.message || '', '');
@@ -200,8 +239,8 @@ var PasskeyAuthenticator = (function (exports) {
     static cancelled() {
       return new PlatformError('cancelled', 'operation was cancelled by the user.', '');
     }
-    static suppressedError(error) {
-      return new PlatformError('suppressed', String(error), '');
+    static noCredentialsAvailable() {
+      return new PlatformError('no-credentials-available', 'No passkey credential returned.', '');
     }
   }
 
@@ -223,10 +262,11 @@ var PasskeyAuthenticator = (function (exports) {
 
     async register(params) {
       let isConditional = false;
+      const controller = new AbortController();
+      this._abortController = controller;
       try {
-        this._abortController = new AbortController();
         const typedParams = JSON.parse(params);
-        typedParams.signal = this._abortController.signal;
+        typedParams.signal = controller.signal;
         isConditional = typedParams.mediation === 'conditional';
         const request = createRequestFromJSON(typedParams);
         applyPrfInput(request.publicKey, typedParams.publicKey && typedParams.publicKey.extensions);
@@ -239,6 +279,9 @@ var PasskeyAuthenticator = (function (exports) {
         }
 
         const credential = await navigator.credentials.create(request);
+        if (!credential) {
+          throw PlatformError.cancelled();
+        }
         const out = createResponseToJSON(credential);
         return JSON.stringify(withPrfResults(out, credential));
       } catch (e) {
@@ -249,38 +292,56 @@ var PasskeyAuthenticator = (function (exports) {
           error = PlatformError.cancelled();
         } else if (typeof DOMException !== 'undefined' && e instanceof DOMException) {
           error = PlatformError.fromCreateDOMException(e, isConditional);
+        } else if (e && typeof e === 'object' && typeof e.name === 'string' && (e.name === 'NotAllowedError' || e.name === 'AbortError' || e.name === 'InvalidStateError')) {
+          error = PlatformError.fromCreateDOMException(e, isConditional);
         } else if (typeof e === 'string') {
           error = PlatformError.unknownError(e);
         } else {
           error = PlatformError.unknownError((e && e.message) || '-');
         }
         return Promise.reject(JSON.stringify(error));
+      } finally {
+        if (this._abortController === controller) {
+          this._abortController = undefined;
+        }
       }
     }
 
     async login(params) {
+      const controller = new AbortController();
+      this._abortController = controller;
       try {
-        this._abortController = new AbortController();
         const typedParams = JSON.parse(params);
-        typedParams.signal = this._abortController.signal;
+        typedParams.signal = controller.signal;
         const request = getRequestFromJSON(typedParams);
         applyPrfInput(request.publicKey, typedParams.publicKey && typedParams.publicKey.extensions);
 
         const credential = await navigator.credentials.get(request);
+        if (!credential) {
+          throw PlatformError.noCredentialsAvailable();
+        }
         const out = getResponseToJSON(credential);
         return JSON.stringify(withPrfResults(out, credential));
       } catch (e) {
         let error;
-        if (typeof DOMException !== 'undefined' && e instanceof DOMException) {
+        if (e instanceof PlatformError) {
+          error = e;
+        } else if (e === ABORTED_BY_USER) {
+          error = PlatformError.cancelled();
+        } else if (typeof DOMException !== 'undefined' && e instanceof DOMException) {
+          error = PlatformError.fromDOMException(e);
+        } else if (e && typeof e === 'object' && typeof e.name === 'string' && (e.name === 'NotAllowedError' || e.name === 'AbortError')) {
           error = PlatformError.fromDOMException(e);
         } else if (typeof e === 'string') {
           error = PlatformError.unknownError(e);
-        } else if (e === ABORTED_BY_USER) {
-          error = PlatformError.suppressedError(e);
         } else {
           error = PlatformError.unknownError((e && e.message) || '-');
         }
         return Promise.reject(JSON.stringify(error));
+      } finally {
+        if (this._abortController === controller) {
+          this._abortController = undefined;
+        }
       }
     }
 

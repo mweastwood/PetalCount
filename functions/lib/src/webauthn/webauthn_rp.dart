@@ -16,6 +16,13 @@ typedef WebAuthnSignatureVerifier = Future<bool> Function({
   required List<int> signature,
 });
 
+/// Public key validation callback run during registration to verify curve
+/// membership / cryptographic key validity before persisting.
+typedef WebAuthnPublicKeyValidator = Future<bool> Function({
+  required Map<String, dynamic> jwk,
+  required int coseAlg,
+});
+
 /// Structured error returned by [WebAuthnRpService] with an HTTP status code
 /// and machine-readable [code].
 class WebAuthnRpException implements Exception {
@@ -49,17 +56,30 @@ class WebAuthnRpConfig {
   });
 
   /// Builds configuration from Cloud Functions environment variables:
+  /// - `GCLOUD_PROJECT` / `GOOGLE_CLOUD_PROJECT`: scopes default Firebase
+  ///   Hosting domain to the deployed project when present.
   /// - `WEBAUTHN_ALLOWED_RP_IDS`: comma-separated bare domains (merged with
-  ///   default dev/prod Firebase Hosting domains).
+  ///   project default).
   /// - `WEBAUTHN_ANDROID_APK_KEY_HASHES`: comma-separated base64url SHA-256
   ///   signing cert hashes (with or without `android:apk-key-hash:` prefix).
   /// - `WEBAUTHN_ALLOW_LOCALHOST`: `'true'` to allow `localhost` outside
   ///   emulator/test environments.
   factory WebAuthnRpConfig.fromEnv() {
-    final rpIds = <String>{
-      'petal-count-dev.web.app',
-      'petal-count-prod.web.app',
-    };
+    final projectId =
+        (getEnv('GCLOUD_PROJECT') ?? getEnv('GOOGLE_CLOUD_PROJECT') ?? '')
+            .trim()
+            .toLowerCase();
+    final rpIds = <String>{};
+    if (projectId == 'petal-count-prod') {
+      rpIds.add('petal-count-prod.web.app');
+    } else if (projectId == 'petal-count-dev') {
+      rpIds.add('petal-count-dev.web.app');
+    } else {
+      rpIds.addAll(const [
+        'petal-count-dev.web.app',
+        'petal-count-prod.web.app',
+      ]);
+    }
 
     final allowLocalhost = getEnv('NODE_ENV') == 'test' ||
         getEnv('FUNCTIONS_EMULATOR') == 'true' ||
@@ -98,6 +118,19 @@ class WebAuthnRpConfig {
       allowedAndroidApkKeyHashes: Set.unmodifiable(androidHashes),
     );
   }
+
+  /// Allowed CORS web origins derived from [allowedRpIds].
+  List<String> get allowedCorsOrigins {
+    final origins = <String>[];
+    for (final rpId in allowedRpIds) {
+      if (rpId == 'localhost') {
+        origins.add('http://localhost');
+      } else {
+        origins.add('https://$rpId');
+      }
+    }
+    return List.unmodifiable(origins);
+  }
 }
 
 /// Server-side WebAuthn Relying Party service for PetalCount Passkey PRF
@@ -120,6 +153,7 @@ class WebAuthnRpService {
   final DateTime Function() now;
   final Uint8List Function(int length) randomBytes;
   final WebAuthnSignatureVerifier signatureVerifier;
+  final WebAuthnPublicKeyValidator publicKeyValidator;
 
   WebAuthnRpService({
     required this.db,
@@ -127,39 +161,60 @@ class WebAuthnRpService {
     DateTime Function()? now,
     Uint8List Function(int length)? randomBytes,
     WebAuthnSignatureVerifier? signatureVerifier,
+    WebAuthnPublicKeyValidator? publicKeyValidator,
   })  : config = config ?? WebAuthnRpConfig.fromEnv(),
         now = now ?? (() => DateTime.now().toUtc()),
         randomBytes = randomBytes ?? randomSecureBytes,
-        signatureVerifier = signatureVerifier ?? verifyWebAuthnSignature;
+        signatureVerifier = signatureVerifier ?? verifyWebAuthnSignature,
+        publicKeyValidator = publicKeyValidator ?? validateWebAuthnPublicKey;
 
   /// Generates WebAuthn registration options (`PublicKeyCredentialCreationOptions`)
   /// including a per-credential 32-byte random `prfSalt` and persists a
   /// single-use challenge under `users/{uid}/webauthnChallenges/{challengeId}`.
+  ///
+  /// When [replaceCredentialId] is provided (or [allowReplace] is `true`),
+  /// that credential (or all existing credentials when [allowReplace] is true)
+  /// is omitted from `excludeCredentials` so the user can replace or retry
+  /// Passkey setup on the same authenticator without hitting `InvalidStateError`.
   Future<Map<String, dynamic>> createRegistrationOptions({
     required DecodedIdToken user,
     required String rpId,
     String? displayName,
+    String? replaceCredentialId,
+    bool allowReplace = false,
   }) async {
     final normalizedRpId = _validateAllowedRpId(rpId);
-    final existingSnap =
-        await db.collection('users').doc(user.uid).collection('passkeys').get();
+    final normalizedReplaceId =
+        replaceCredentialId != null && replaceCredentialId.trim().isNotEmpty
+            ? _requireBase64UrlId(replaceCredentialId, 'replaceCredentialId')
+            : null;
 
     final excludeCredentials = <Map<String, dynamic>>[];
-    for (final doc in existingSnap.docs) {
-      final data = doc.data();
-      if (data == null) continue;
-      if (data['rpId'] != normalizedRpId) continue;
-      final credId = data['credentialId'];
-      if (credId is String && _base64UrlIdRegex.hasMatch(credId)) {
-        final rawTransports = data['transports'];
-        final transports = rawTransports is List
-            ? rawTransports.whereType<String>().toList()
-            : const <String>[];
-        excludeCredentials.add({
-          'type': 'public-key',
-          'id': credId,
-          if (transports.isNotEmpty) 'transports': transports,
-        });
+    if (!allowReplace) {
+      final existingSnap = await db
+          .collection('users')
+          .doc(user.uid)
+          .collection('passkeys')
+          .get();
+
+      for (final doc in existingSnap.docs) {
+        final data = doc.data();
+        if (data == null) continue;
+        if (data['rpId'] != normalizedRpId) continue;
+        final credId = data['credentialId'];
+        if (credId is String &&
+            _base64UrlIdRegex.hasMatch(credId) &&
+            credId != normalizedReplaceId) {
+          final rawTransports = data['transports'];
+          final transports = rawTransports is List
+              ? rawTransports.whereType<String>().toList()
+              : const <String>[];
+          excludeCredentials.add({
+            'type': 'public-key',
+            'id': credId,
+            if (transports.isNotEmpty) 'transports': transports,
+          });
+        }
       }
     }
 
@@ -179,8 +234,13 @@ class WebAuthnRpService {
       'challenge': challenge,
       'prfSalt': prfSalt,
       'rpId': normalizedRpId,
+      'allowReplace': allowReplace,
+      if (normalizedReplaceId != null)
+        'replaceCredentialId': normalizedReplaceId,
       'createdAtMs': nowMs,
       'expiresAtMs': expiresAtMs,
+      'expiresAt':
+          DateTime.fromMillisecondsSinceEpoch(expiresAtMs, isUtc: true),
     });
 
     final userName = (user.email != null && user.email!.trim().isNotEmpty)
@@ -245,6 +305,8 @@ class WebAuthnRpService {
     final expectedChallenge = challengeData['challenge'] as String;
     final expectedRpId = challengeData['rpId'] as String;
     final prfSalt = challengeData['prfSalt'] as String;
+    final allowReplace = challengeData['allowReplace'] == true;
+    final replaceCredentialId = challengeData['replaceCredentialId'] as String?;
 
     final rawId = _requireBase64UrlId(
       credential['rawId'] ?? credential['id'],
@@ -308,6 +370,18 @@ class WebAuthnRpService {
     }
 
     final publicKey = authData.publicKey!;
+    final isKeyValid = await publicKeyValidator(
+      jwk: publicKey.jwk,
+      coseAlg: publicKey.coseAlg,
+    );
+    if (!isKeyValid) {
+      throw const WebAuthnRpException(
+        statusCode: 400,
+        code: 'invalid_public_key',
+        message: 'Attested COSE public key failed cryptographic validation.',
+      );
+    }
+
     final rawTransports = response['transports'];
     final transports = rawTransports is List
         ? rawTransports
@@ -318,22 +392,11 @@ class WebAuthnRpService {
         : const <String>[];
 
     final nowMs = now().millisecondsSinceEpoch;
-    final passkeyRef = db
-        .collection('users')
-        .doc(user.uid)
-        .collection('passkeys')
-        .doc(encodedAuthDataCredId);
+    final passkeysCol =
+        db.collection('users').doc(user.uid).collection('passkeys');
+    final passkeyRef = passkeysCol.doc(encodedAuthDataCredId);
 
-    final existingCred = await passkeyRef.get();
-    if (existingCred.exists && existingCred.data() != null) {
-      throw const WebAuthnRpException(
-        statusCode: 409,
-        code: 'credential_already_registered',
-        message: 'This passkey credential is already registered.',
-      );
-    }
-
-    await passkeyRef.set({
+    final record = <String, dynamic>{
       'credentialId': encodedAuthDataCredId,
       'rpId': expectedRpId,
       'prfSalt': prfSalt,
@@ -344,7 +407,34 @@ class WebAuthnRpService {
       'transports': transports,
       'createdAtMs': nowMs,
       'lastUsedAtMs': nowMs,
-    });
+    };
+
+    final canOverwrite =
+        allowReplace || replaceCredentialId == encodedAuthDataCredId;
+    if (canOverwrite) {
+      await passkeyRef.set(record);
+    } else {
+      final created = await db.createDocument(passkeyRef, record);
+      if (!created) {
+        throw const WebAuthnRpException(
+          statusCode: 409,
+          code: 'credential_already_registered',
+          message: 'This passkey credential is already registered.',
+        );
+      }
+    }
+
+    if (replaceCredentialId != null &&
+        replaceCredentialId != encodedAuthDataCredId &&
+        _base64UrlIdRegex.hasMatch(replaceCredentialId)) {
+      try {
+        await passkeysCol.doc(replaceCredentialId).delete();
+      } catch (e) {
+        logWarn(
+          'Failed to clean up superseded passkey document during replacement: $e',
+        );
+      }
+    }
 
     return {
       'verified': true,
@@ -357,6 +447,10 @@ class WebAuthnRpService {
 
   /// Generates WebAuthn assertion options (`PublicKeyCredentialRequestOptions`)
   /// for registered passkeys matching [rpId] (and optional [credentialId]).
+  ///
+  /// Uses `prf.evalByCredential` when multiple credentials are returned so
+  /// each credential evaluates its own unique `prfSalt`, and `prf.eval.first`
+  /// when a single credential is targeted.
   Future<Map<String, dynamic>> createAuthenticationOptions({
     required DecodedIdToken user,
     required String rpId,
@@ -443,7 +537,20 @@ class WebAuthnRpService {
       'allowedCredentialIds': allowCredentials.map((c) => c['id']).toList(),
       'createdAtMs': nowMs,
       'expiresAtMs': expiresAtMs,
+      'expiresAt':
+          DateTime.fromMillisecondsSinceEpoch(expiresAtMs, isUtc: true),
     });
+
+    final Map<String, dynamic> prfExtension = allowCredentials.length == 1
+        ? {
+            'eval': {'first': primaryPrfSalt},
+          }
+        : {
+            'evalByCredential': {
+              for (final entry in prfSaltsByCredentialId.entries)
+                entry.key: {'first': entry.value},
+            },
+          };
 
     return {
       'challengeId': challengeId,
@@ -457,9 +564,7 @@ class WebAuthnRpService {
         'userVerification': 'required',
         'allowCredentials': allowCredentials,
         'extensions': {
-          'prf': {
-            'eval': {'first': primaryPrfSalt},
-          },
+          'prf': prfExtension,
         },
       },
     };
@@ -557,10 +662,11 @@ class WebAuthnRpService {
       expectedRpId: expectedRpId,
     );
 
+    // W3C WebAuthn §7.2 Step 21: if storedSignCount > 0 (or authData.signCount
+    // > 0), a non-advancing signCount (including regression back to 0) signals
+    // a potentially cloned/reset authenticator and must be rejected.
     final storedSignCount = (passkeyData['signCount'] as num?)?.toInt() ?? 0;
-    if (storedSignCount > 0 &&
-        authData.signCount > 0 &&
-        authData.signCount <= storedSignCount) {
+    if (storedSignCount > 0 && authData.signCount <= storedSignCount) {
       throw const WebAuthnRpException(
         statusCode: 400,
         code: 'sign_count_regression',
@@ -748,7 +854,7 @@ class WebAuthnRpService {
     }
 
     final crossOrigin = decoded['crossOrigin'];
-    if (crossOrigin == true) {
+    if (crossOrigin != null && crossOrigin != false) {
       throw const WebAuthnRpException(
         statusCode: 400,
         code: 'cross_origin_disallowed',

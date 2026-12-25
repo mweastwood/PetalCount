@@ -144,8 +144,34 @@ class _SecuritySettingsCardState extends State<SecuritySettingsCard> {
     }
   }
 
-  Future<void> _onEnrollPasskey() async {
+  Future<void> _onEnrollPasskey({required bool isReplacing}) async {
     if (_isEnrollingPasskey) return;
+    if (isReplacing) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Replace Encryption Passkey?'),
+          content: const Text(
+            'Registering a new Passkey will replace your current Passkey '
+            'encryption wrap. Other devices will need to use the new synced '
+            'Passkey or your Recovery Key the next time they unlock.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              key: const Key('confirm_replace_passkey_button'),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Replace Passkey'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
+
     setState(() => _isEnrollingPasskey = true);
     try {
       final idToken = widget.idTokenProvider != null
@@ -242,11 +268,13 @@ class _SecuritySettingsCardState extends State<SecuritySettingsCard> {
                   ? _onToggleAppLock
                   : null,
             ),
-            if (_keyManager.isEnforced &&
-                _keyManager.status == UserKeyStatus.unlocked)
+            if (_keyManager.isEnforced)
               ListenableBuilder(
                 listenable: _keyManager,
                 builder: (context, _) {
+                  if (_keyManager.status != UserKeyStatus.unlocked) {
+                    return const SizedBox.shrink();
+                  }
                   final hasPasskey =
                       _keyManager.activeProfile?.hasPasskeyWrap ?? false;
                   return Column(
@@ -272,7 +300,7 @@ class _SecuritySettingsCardState extends State<SecuritySettingsCard> {
                           key: const Key('enroll_passkey_settings_button'),
                           onPressed: _isEnrollingPasskey
                               ? null
-                              : _onEnrollPasskey,
+                              : () => _onEnrollPasskey(isReplacing: hasPasskey),
                           child: Text(
                             _isEnrollingPasskey
                                 ? 'Setting up...'

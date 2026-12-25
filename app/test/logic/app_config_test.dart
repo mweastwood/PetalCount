@@ -165,6 +165,7 @@ void main() {
           'https://api.petalcount.app?foo=bar',
           'https://api.petalcount.app#frag',
           'https://user:pass@api.petalcount.app',
+          '///',
           'not-a-url',
         ]) {
           expect(

@@ -498,6 +498,14 @@ async function runTests() {
             data: () => (val === undefined ? null : JSON.parse(JSON.stringify(val))),
           };
         },
+        create: async (data) => {
+          if (store.has(fullPath)) {
+            const err = new Error('ALREADY_EXISTS');
+            err.code = 6;
+            throw err;
+          }
+          store.set(fullPath, JSON.parse(JSON.stringify(data)));
+        },
         set: async (data, opts) => {
           if (opts && opts.merge && store.has(fullPath)) {
             store.set(fullPath, { ...store.get(fullPath), ...data });
@@ -541,6 +549,9 @@ async function runTests() {
       runTransaction: async (fn) => {
         const tx = {
           get: (ref) => ref.get(),
+          set: (ref, data) => {
+            store.set(ref.__path, JSON.parse(JSON.stringify(data)));
+          },
           delete: (ref) => {
             store.delete(ref.__path);
           },
@@ -720,7 +731,238 @@ async function runTests() {
     assert.strictEqual(authVerifyRes.statusCode, 200);
     assert.strictEqual(authVerifyRes.body.verified, true);
     assert.strictEqual(authVerifyRes.body.credentialId, credId);
-    console.log('  ✓ WebAuthn RP endpoints verify real ES256 (P-256) registration & assertion via Node crypto');
+
+    // 9e. Replaying consumed auth challenge via runTransaction must fail with 400
+    const replayRes = createMockRes();
+    await bundle.webAuthnAuthVerify(
+      {
+        method: 'POST',
+        headers: { authorization: 'Bearer valid_webauthn_token' },
+        body: {
+          challengeId: authChallengeId,
+          credential: {
+            id: credId,
+            rawId: credId,
+            response: {
+              clientDataJSON: toB64Url(authClientData),
+              authenticatorData: toB64Url(authData),
+              signature: toB64Url(signature),
+            },
+          },
+        },
+      },
+      replayRes
+    );
+    assert.strictEqual(replayRes.statusCode, 400);
+    assert.strictEqual(replayRes.body.code, 'challenge_not_found');
+
+    // 9f. RS256 (RSA-2048) registration & assertion via Node crypto
+    const rsaKeys = nodeCrypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const rsaJwk = rsaKeys.publicKey.export({ format: 'jwk' });
+    const rsaCose = new Map([
+      [1, 3],
+      [3, -257],
+      [-1, Buffer.from(rsaJwk.n, 'base64url')],
+      [-2, Buffer.from(rsaJwk.e, 'base64url')],
+    ]);
+    const rsaCredBuf = nodeCrypto.randomBytes(32);
+    const rsaCredId = toB64Url(rsaCredBuf);
+    const rsaRegOptRes = createMockRes();
+    await bundle.webAuthnRegisterOptions(
+      {
+        method: 'POST',
+        headers: { authorization: 'Bearer valid_webauthn_token' },
+        body: { rpId },
+      },
+      rsaRegOptRes
+    );
+    assert.strictEqual(rsaRegOptRes.statusCode, 200);
+    const rsaRegCd = Buffer.from(
+      JSON.stringify({
+        type: 'webauthn.create',
+        challenge: rsaRegOptRes.body.options.challenge,
+        origin: `https://${rpId}`,
+      })
+    );
+    const rsaRegAd = Buffer.concat([
+      rpIdHash,
+      Buffer.from([0x45, 0, 0, 0, 0]),
+      Buffer.alloc(16),
+      Buffer.from([(rsaCredBuf.length >> 8) & 0xff, rsaCredBuf.length & 0xff]),
+      rsaCredBuf,
+      encodeCbor(rsaCose),
+    ]);
+    const rsaRegVerifyRes = createMockRes();
+    await bundle.webAuthnRegisterVerify(
+      {
+        method: 'POST',
+        headers: { authorization: 'Bearer valid_webauthn_token' },
+        body: {
+          challengeId: rsaRegOptRes.body.challengeId,
+          prfEnabled: true,
+          credential: {
+            id: rsaCredId,
+            rawId: rsaCredId,
+            response: {
+              clientDataJSON: toB64Url(rsaRegCd),
+              attestationObject: toB64Url(encodeCbor({ fmt: 'none', attStmt: {}, authData: rsaRegAd })),
+            },
+          },
+        },
+      },
+      rsaRegVerifyRes
+    );
+    assert.strictEqual(rsaRegVerifyRes.statusCode, 200);
+
+    const rsaAuthOptRes = createMockRes();
+    await bundle.webAuthnAuthOptions(
+      {
+        method: 'POST',
+        headers: { authorization: 'Bearer valid_webauthn_token' },
+        body: { rpId, credentialId: rsaCredId },
+      },
+      rsaAuthOptRes
+    );
+    assert.strictEqual(rsaAuthOptRes.statusCode, 200);
+    const rsaAuthCd = Buffer.from(
+      JSON.stringify({
+        type: 'webauthn.get',
+        challenge: rsaAuthOptRes.body.options.challenge,
+        origin: `https://${rpId}`,
+      })
+    );
+    const rsaAuthAd = Buffer.concat([rpIdHash, Buffer.from([0x05, 0, 0, 0, 1])]);
+    const rsaSigned = Buffer.concat([
+      rsaAuthAd,
+      nodeCrypto.createHash('sha256').update(rsaAuthCd).digest(),
+    ]);
+    const rsaSig = nodeCrypto.sign('sha256', rsaSigned, rsaKeys.privateKey);
+    const rsaAuthVerifyRes = createMockRes();
+    await bundle.webAuthnAuthVerify(
+      {
+        method: 'POST',
+        headers: { authorization: 'Bearer valid_webauthn_token' },
+        body: {
+          challengeId: rsaAuthOptRes.body.challengeId,
+          credential: {
+            id: rsaCredId,
+            rawId: rsaCredId,
+            response: {
+              clientDataJSON: toB64Url(rsaAuthCd),
+              authenticatorData: toB64Url(rsaAuthAd),
+              signature: toB64Url(rsaSig),
+            },
+          },
+        },
+      },
+      rsaAuthVerifyRes
+    );
+    assert.strictEqual(rsaAuthVerifyRes.statusCode, 200);
+    assert.strictEqual(rsaAuthVerifyRes.body.verified, true);
+
+    // 9g. EdDSA (Ed25519) registration & assertion via Node crypto
+    const edKeys = nodeCrypto.generateKeyPairSync('ed25519');
+    const edJwk = edKeys.publicKey.export({ format: 'jwk' });
+    const edCose = new Map([
+      [1, 1],
+      [3, -8],
+      [-1, 6],
+      [-2, Buffer.from(edJwk.x, 'base64url')],
+    ]);
+    const edCredBuf = nodeCrypto.randomBytes(32);
+    const edCredId = toB64Url(edCredBuf);
+    const edRegOptRes = createMockRes();
+    await bundle.webAuthnRegisterOptions(
+      {
+        method: 'POST',
+        headers: { authorization: 'Bearer valid_webauthn_token' },
+        body: { rpId },
+      },
+      edRegOptRes
+    );
+    const edRegCd = Buffer.from(
+      JSON.stringify({
+        type: 'webauthn.create',
+        challenge: edRegOptRes.body.options.challenge,
+        origin: `https://${rpId}`,
+      })
+    );
+    const edRegAd = Buffer.concat([
+      rpIdHash,
+      Buffer.from([0x45, 0, 0, 0, 0]),
+      Buffer.alloc(16),
+      Buffer.from([(edCredBuf.length >> 8) & 0xff, edCredBuf.length & 0xff]),
+      edCredBuf,
+      encodeCbor(edCose),
+    ]);
+    const edRegVerifyRes = createMockRes();
+    await bundle.webAuthnRegisterVerify(
+      {
+        method: 'POST',
+        headers: { authorization: 'Bearer valid_webauthn_token' },
+        body: {
+          challengeId: edRegOptRes.body.challengeId,
+          prfEnabled: true,
+          credential: {
+            id: edCredId,
+            rawId: edCredId,
+            response: {
+              clientDataJSON: toB64Url(edRegCd),
+              attestationObject: toB64Url(encodeCbor({ fmt: 'none', attStmt: {}, authData: edRegAd })),
+            },
+          },
+        },
+      },
+      edRegVerifyRes
+    );
+    assert.strictEqual(edRegVerifyRes.statusCode, 200);
+
+    const edAuthOptRes = createMockRes();
+    await bundle.webAuthnAuthOptions(
+      {
+        method: 'POST',
+        headers: { authorization: 'Bearer valid_webauthn_token' },
+        body: { rpId, credentialId: edCredId },
+      },
+      edAuthOptRes
+    );
+    const edAuthCd = Buffer.from(
+      JSON.stringify({
+        type: 'webauthn.get',
+        challenge: edAuthOptRes.body.options.challenge,
+        origin: `https://${rpId}`,
+      })
+    );
+    const edAuthAd = Buffer.concat([rpIdHash, Buffer.from([0x05, 0, 0, 0, 1])]);
+    const edSigned = Buffer.concat([
+      edAuthAd,
+      nodeCrypto.createHash('sha256').update(edAuthCd).digest(),
+    ]);
+    const edSig = nodeCrypto.sign(null, edSigned, edKeys.privateKey);
+    const edAuthVerifyRes = createMockRes();
+    await bundle.webAuthnAuthVerify(
+      {
+        method: 'POST',
+        headers: { authorization: 'Bearer valid_webauthn_token' },
+        body: {
+          challengeId: edAuthOptRes.body.challengeId,
+          credential: {
+            id: edCredId,
+            rawId: edCredId,
+            response: {
+              clientDataJSON: toB64Url(edAuthCd),
+              authenticatorData: toB64Url(edAuthAd),
+              signature: toB64Url(edSig),
+            },
+          },
+        },
+      },
+      edAuthVerifyRes
+    );
+    assert.strictEqual(edAuthVerifyRes.statusCode, 200);
+    assert.strictEqual(edAuthVerifyRes.body.verified, true);
+
+    console.log('  ✓ WebAuthn RP endpoints verify real ES256, RS256, and EdDSA via Node crypto + atomic challenge replay protection');
   }
 
   console.log('All PetalCount bundle interop tests passed!');

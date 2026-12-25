@@ -75,62 +75,140 @@ class JsFirestoreDatabase implements FirestoreDatabase {
     }
   }
 
+  static js.JsObject? _cachedCallResolve;
+  static js.JsObject? _cachedCallReject;
+
+  static js.JsObject get _callResolve => _cachedCallResolve ??= js.context
+      .callMethod('eval', ['(function(r, v) { r(v); })']) as js.JsObject;
+
+  static js.JsObject get _callReject => _cachedCallReject ??= js.context
+      .callMethod('eval', ['(function(r, e) { r(e); })']) as js.JsObject;
+
   @override
   Future<DocumentSnapshot?> consumeDocument(DocumentReference ref) async {
     final jsRef = (ref as JsDocumentReference).rawJsRef;
     final hasRunTransaction = _db is js.JsObject
         ? _db.hasProperty('runTransaction')
         : js_util.hasProperty(_db, 'runTransaction');
-    if (hasRunTransaction) {
-      DocumentSnapshot? consumedSnap;
-      final txCallback = js.allowInterop((dynamic tx) {
-        consumedSnap = null;
-        final getPromise = tx is js.JsObject
-            ? tx.callMethod('get', [jsRef])
-            : js_util.callMethod(tx, 'get', [unwrapJsObject(jsRef)]);
-        final txFuture = safePromiseToFuture<dynamic>(getPromise).then((snap) {
-          final parsed = JsDocumentSnapshot(snap, _adminRef);
-          if (!parsed.exists) {
-            return null;
-          }
-          if (tx is js.JsObject) {
-            tx.callMethod('delete', [jsRef]);
-          } else {
-            js_util.callMethod(tx, 'delete', [unwrapJsObject(jsRef)]);
-          }
-          consumedSnap = parsed;
-          return true;
-        });
-        return _futureToRawJsPromise(txFuture);
-      });
-      final promise = _db is js.JsObject
-          ? _db.callMethod('runTransaction', [txCallback])
-          : js_util.callMethod(_db, 'runTransaction', [txCallback]);
-      await safePromiseToFuture<dynamic>(promise);
-      return consumedSnap;
+    if (!hasRunTransaction) {
+      throw StateError(
+        'Firestore runTransaction is required for atomic single-use document consumption.',
+      );
     }
 
-    final snap = await ref.get();
-    if (!snap.exists) return null;
-    await ref.delete();
-    return snap;
+    DocumentSnapshot? consumedSnap;
+    final txCallback = js.allowInterop((dynamic tx) {
+      consumedSnap = null;
+      final getPromise = tx is js.JsObject
+          ? tx.callMethod('get', [jsRef])
+          : js_util.callMethod(tx, 'get', [unwrapJsObject(jsRef)]);
+      final txFuture = safePromiseToFuture<dynamic>(getPromise).then((snap) {
+        final parsed = JsDocumentSnapshot(snap, _adminRef);
+        if (!parsed.exists) {
+          return null;
+        }
+        if (tx is js.JsObject) {
+          tx.callMethod('delete', [jsRef]);
+        } else {
+          js_util.callMethod(tx, 'delete', [unwrapJsObject(jsRef)]);
+        }
+        consumedSnap = parsed;
+        return true;
+      });
+      return _futureToRawJsPromise(txFuture);
+    });
+    final promise = _db is js.JsObject
+        ? _db.callMethod('runTransaction', [txCallback])
+        : js_util.callMethod(_db, 'runTransaction', [txCallback]);
+    await safePromiseToFuture<dynamic>(promise);
+    return consumedSnap;
+  }
+
+  @override
+  Future<bool> createDocument(
+    DocumentReference ref,
+    Map<String, dynamic> data,
+  ) async {
+    final jsRef = (ref as JsDocumentReference).rawJsRef;
+    final converted = convertMapForJs(data, _adminRef);
+    final hasCreate = jsRef is js.JsObject
+        ? jsRef.hasProperty('create')
+        : js_util.hasProperty(jsRef, 'create');
+    if (hasCreate) {
+      try {
+        final promise = jsRef is js.JsObject
+            ? jsRef.callMethod('create', [converted])
+            : js_util.callMethod(
+                jsRef,
+                'create',
+                [unwrapJsObject(converted)],
+              );
+        await safePromiseToFuture<dynamic>(promise);
+        return true;
+      } catch (e) {
+        final code = js_util.hasProperty(e, 'code')
+            ? js_util.getProperty(e, 'code')
+            : null;
+        // gRPC ALREADY_EXISTS == 6 or string 'already-exists'
+        if (code == 6 || code == 'already-exists') {
+          return false;
+        }
+        rethrow;
+      }
+    }
+
+    final hasRunTransaction = _db is js.JsObject
+        ? _db.hasProperty('runTransaction')
+        : js_util.hasProperty(_db, 'runTransaction');
+    if (!hasRunTransaction) {
+      throw StateError(
+        'Firestore create or runTransaction is required for atomic document creation.',
+      );
+    }
+
+    var created = false;
+    final txCallback = js.allowInterop((dynamic tx) {
+      created = false;
+      final getPromise = tx is js.JsObject
+          ? tx.callMethod('get', [jsRef])
+          : js_util.callMethod(tx, 'get', [unwrapJsObject(jsRef)]);
+      final txFuture = safePromiseToFuture<dynamic>(getPromise).then((snap) {
+        final parsed = JsDocumentSnapshot(snap, _adminRef);
+        if (parsed.exists && parsed.data() != null) {
+          return false;
+        }
+        if (tx is js.JsObject) {
+          tx.callMethod('set', [jsRef, converted]);
+        } else {
+          js_util.callMethod(
+            tx,
+            'set',
+            [unwrapJsObject(jsRef), unwrapJsObject(converted)],
+          );
+        }
+        created = true;
+        return true;
+      });
+      return _futureToRawJsPromise(txFuture);
+    });
+    final promise = _db is js.JsObject
+        ? _db.callMethod('runTransaction', [txCallback])
+        : js_util.callMethod(_db, 'runTransaction', [txCallback]);
+    await safePromiseToFuture<dynamic>(promise);
+    return created;
   }
 
   dynamic _futureToRawJsPromise(Future<dynamic> future) {
     final promiseCtor = js.context['Promise'];
-    final callResolve = js.context
-        .callMethod('eval', ['(function(r, v) { r(v); })']) as js.JsObject;
-    final callReject = js.context
-        .callMethod('eval', ['(function(r, e) { r(e); })']) as js.JsObject;
     return js.JsObject(promiseCtor, [
       js.allowInterop((resolve, reject) {
         future.then(
-          (val) => callResolve.callMethod('call', [null, resolve, val]),
+          (val) => _callResolve.callMethod('call', [null, resolve, val]),
           onError: (err, _) {
             final jsErr = err is js.JsObject
                 ? err
                 : js.JsObject(js.context['Error'], [err.toString()]);
-            callReject.callMethod('call', [null, reject, jsErr]);
+            _callReject.callMethod('call', [null, reject, jsErr]);
           },
         );
       }),

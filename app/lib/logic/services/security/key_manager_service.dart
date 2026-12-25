@@ -31,6 +31,21 @@ enum UserKeyStatus {
   error,
 }
 
+/// Thrown when initial E2EE setup races with another device that has already
+/// initialized `e2eeReady == true` on `users/{uid}`.
+class E2eeAlreadyInitializedException implements Exception {
+  final String message;
+
+  const E2eeAlreadyInitializedException([
+    this.message =
+        'Encryption was already set up on another device. Please unlock with '
+        'your Passkey or Recovery Key.',
+  ]);
+
+  @override
+  String toString() => 'E2eeAlreadyInitializedException: $message';
+}
+
 /// Non-sensitive E2EE key-wrapping metadata stored on `users/{uid}`.
 @immutable
 class UserE2eeProfile {
@@ -157,6 +172,12 @@ class KeySetupDraft {
 /// Abstract remote persistence for a user's wrapped UMK metadata (`users/{uid}`).
 abstract class UserKeyRemoteStore {
   Future<UserE2eeProfile> readProfile(String userId);
+
+  /// Transactionally writes the initial E2EE profile on `users/{uid}`, throwing
+  /// [E2eeAlreadyInitializedException] if `e2eeReady == true` already exists.
+  Future<void> saveInitialProfile(String userId, UserE2eeProfile profile);
+
+  /// Updates an existing E2EE profile (e.g. adding or replacing a Passkey wrap).
   Future<void> saveProfile(String userId, UserE2eeProfile profile);
 }
 
@@ -173,6 +194,24 @@ class FirestoreUserKeyRemoteStore implements UserKeyRemoteStore {
   Future<UserE2eeProfile> readProfile(String userId) async {
     final doc = await _db.collection('users').doc(userId).get();
     return UserE2eeProfile.fromMap(doc.exists ? doc.data() : null);
+  }
+
+  @override
+  Future<void> saveInitialProfile(
+    String userId,
+    UserE2eeProfile profile,
+  ) async {
+    final userRef = _db.collection('users').doc(userId);
+    await _db.runTransaction((tx) async {
+      final snap = await tx.get(userRef);
+      final existing = UserE2eeProfile.fromMap(
+        snap.exists ? snap.data() : null,
+      );
+      if (existing.e2eeReady && existing.umkRecoveryWrap != null) {
+        throw const E2eeAlreadyInitializedException();
+      }
+      tx.set(userRef, profile.toFirestoreMap(), SetOptions(merge: true));
+    });
   }
 
   @override
@@ -198,6 +237,25 @@ class InMemoryUserKeyRemoteStore implements UserKeyRemoteStore {
       throw err;
     }
     return _profiles[userId] ?? const UserE2eeProfile.uninitialized();
+  }
+
+  @override
+  Future<void> saveInitialProfile(
+    String userId,
+    UserE2eeProfile profile,
+  ) async {
+    if (nextWriteError != null) {
+      final err = nextWriteError!;
+      nextWriteError = null;
+      throw err;
+    }
+    final existing = _profiles[userId];
+    if (existing != null &&
+        existing.e2eeReady &&
+        existing.umkRecoveryWrap != null) {
+      throw const E2eeAlreadyInitializedException();
+    }
+    _profiles[userId] = profile;
   }
 
   @override
@@ -239,6 +297,25 @@ class KeyManagerService extends ChangeNotifier {
     required this._remoteStore,
     this.logger,
   });
+
+  /// Constructs an enforcing [KeyManagerService] locked in a fail-closed error
+  /// state (used when cloud key-manager initialization fails unexpectedly).
+  factory KeyManagerService.failed({
+    required KeyStoreService keyStore,
+    required PasskeyPrfService passkeyPrf,
+    required String errorMessage,
+    AppLogger? logger,
+  }) {
+    final service = KeyManagerService(
+      keyStore: keyStore,
+      passkeyPrf: passkeyPrf,
+      remoteStore: _AlwaysFailingUserKeyRemoteStore(errorMessage),
+      logger: logger,
+    );
+    service._status = UserKeyStatus.error;
+    service._lastErrorMessage = errorMessage;
+    return service;
+  }
 
   /// Whether this key manager enforces E2EE setup/unlock before entering the app.
   bool get isEnforced => true;
@@ -319,12 +396,20 @@ class KeyManagerService extends ChangeNotifier {
 
   /// Wraps the UMK from [draft] with the mandatory Recovery Key and optional
   /// Passkey PRF wrapping key, verifies round-trip decryption in memory,
-  /// persists the wraps on `users/{uid}`, and caches UMK in [KeyStoreService].
+  /// transactionally persists the initial wraps on `users/{uid}`, and caches
+  /// UMK in [KeyStoreService].
+  ///
+  /// Aborts cleanly without persisting UMK into [KeyStoreService] if the user
+  /// signs out or switches accounts while setup is in flight.
   Future<void> completeSetup({
     required KeySetupDraft draft,
     PasskeyPrfRegistrationOutcome? passkeyOutcome,
   }) async {
+    if (_activeUserId != null && _activeUserId != draft.userId) {
+      return;
+    }
     final generation = ++_syncGeneration;
+    _activeUserId = draft.userId;
 
     final recoveryWrap = await PetalCrypto.wrapKey(
       keyToWrap: draft.userMasterKey,
@@ -365,6 +450,8 @@ class KeyManagerService extends ChangeNotifier {
       await _assertSameKey(draft.userMasterKey, verifiedPasskeyUmk);
     }
 
+    if (generation != _syncGeneration) return;
+
     final profile = UserE2eeProfile(
       e2eeReady: true,
       e2eeVersion: UserE2eeProfile.currentE2eeVersion,
@@ -375,19 +462,15 @@ class KeyManagerService extends ChangeNotifier {
       umkPasskeyRpId: passkeyRpId,
     );
 
-    await _remoteStore.saveProfile(draft.userId, profile);
-    await _keyStore.saveUserMasterKey(
-      userId: draft.userId,
-      key: draft.userMasterKey,
-    );
-
+    await _remoteStore.saveInitialProfile(draft.userId, profile);
     if (generation != _syncGeneration) return;
-    _activeUserId = draft.userId;
-    _activeProfile = profile;
-    _cachedUmk = draft.userMasterKey;
-    _lastErrorMessage = null;
-    _status = UserKeyStatus.unlocked;
-    notifyListeners();
+
+    await _saveUmkIfGenerationCurrent(
+      userId: draft.userId,
+      umk: draft.userMasterKey,
+      profile: profile,
+      generation: generation,
+    );
   }
 
   /// Unlocks the UMK on a new device using the user's registered Passkey PRF.
@@ -395,7 +478,23 @@ class KeyManagerService extends ChangeNotifier {
     required String userId,
     required String idToken,
   }) async {
-    final profile = _activeProfile ?? await _remoteStore.readProfile(userId);
+    if (_activeUserId != null && _activeUserId != userId) {
+      return const PasskeyPrfAuthOutcome(
+        status: PasskeyPrfStatus.cancelled,
+        errorMessage: 'Active account changed. Please retry.',
+      );
+    }
+    final generation = _syncGeneration;
+
+    final profile = (_activeUserId == userId && _activeProfile != null)
+        ? _activeProfile!
+        : await _remoteStore.readProfile(userId);
+    if (generation != _syncGeneration) {
+      return const PasskeyPrfAuthOutcome(
+        status: PasskeyPrfStatus.cancelled,
+        errorMessage: 'Sign-in session changed before unlock completed.',
+      );
+    }
     if (!profile.hasPasskeyWrap) {
       return const PasskeyPrfAuthOutcome(
         status: PasskeyPrfStatus.failed,
@@ -413,6 +512,12 @@ class KeyManagerService extends ChangeNotifier {
       credentialId: expectedCredId,
       expectedPrfSalt: profile.umkPasskeyPrfSalt,
     );
+    if (generation != _syncGeneration) {
+      return const PasskeyPrfAuthOutcome(
+        status: PasskeyPrfStatus.cancelled,
+        errorMessage: 'Sign-in session changed before unlock completed.',
+      );
+    }
     if (!outcome.isSucceeded) {
       return outcome;
     }
@@ -432,14 +537,18 @@ class KeyManagerService extends ChangeNotifier {
         wrappingKey: outcome.wrappingKey!,
         context: passkeyWrapContext(userId, expectedCredId),
       );
-      await _keyStore.saveUserMasterKey(userId: userId, key: umk);
-      _syncGeneration++;
-      _activeUserId = userId;
-      _activeProfile = profile;
-      _cachedUmk = umk;
-      _lastErrorMessage = null;
-      _status = UserKeyStatus.unlocked;
-      notifyListeners();
+      final persisted = await _saveUmkIfGenerationCurrent(
+        userId: userId,
+        umk: umk,
+        profile: profile,
+        generation: generation,
+      );
+      if (!persisted) {
+        return const PasskeyPrfAuthOutcome(
+          status: PasskeyPrfStatus.cancelled,
+          errorMessage: 'Sign-in session changed before unlock completed.',
+        );
+      }
       return outcome;
     } on PetalCryptoException catch (e, st) {
       logger?.warning(
@@ -465,7 +574,15 @@ class KeyManagerService extends ChangeNotifier {
     required String userId,
     required String rawRecoveryKey,
   }) async {
-    final profile = _activeProfile ?? await _remoteStore.readProfile(userId);
+    if (_activeUserId != null && _activeUserId != userId) {
+      return;
+    }
+    final generation = _syncGeneration;
+
+    final profile = (_activeUserId == userId && _activeProfile != null)
+        ? _activeProfile!
+        : await _remoteStore.readProfile(userId);
+    if (generation != _syncGeneration) return;
     if (profile.umkRecoveryWrap == null) {
       throw const PetalCryptoException(
         'No Recovery Key wrap is configured for this account.',
@@ -478,15 +595,14 @@ class KeyManagerService extends ChangeNotifier {
       wrappingKey: recoveryKey,
       context: recoveryWrapContext(userId),
     );
+    if (generation != _syncGeneration) return;
 
-    await _keyStore.saveUserMasterKey(userId: userId, key: umk);
-    _syncGeneration++;
-    _activeUserId = userId;
-    _activeProfile = profile;
-    _cachedUmk = umk;
-    _lastErrorMessage = null;
-    _status = UserKeyStatus.unlocked;
-    notifyListeners();
+    await _saveUmkIfGenerationCurrent(
+      userId: userId,
+      umk: umk,
+      profile: profile,
+      generation: generation,
+    );
   }
 
   /// Enrolls (or replaces) a Passkey PRF wrap for an already-unlocked user
@@ -496,6 +612,7 @@ class KeyManagerService extends ChangeNotifier {
     required String idToken,
     String? displayName,
   }) async {
+    final generation = _syncGeneration;
     final userId = _activeUserId;
     final umk = _cachedUmk;
     final profile = _activeProfile;
@@ -514,7 +631,17 @@ class KeyManagerService extends ChangeNotifier {
       userId: userId,
       idToken: idToken,
       displayName: displayName,
+      replaceCredentialId: profile.umkPasskeyCredentialId,
+      allowReplace: profile.hasPasskeyWrap,
     );
+    if (generation != _syncGeneration ||
+        _activeUserId != userId ||
+        _status != UserKeyStatus.unlocked) {
+      return const PasskeyPrfRegistrationOutcome(
+        status: PasskeyPrfStatus.cancelled,
+        errorMessage: 'Sign-in session changed before Passkey setup finished.',
+      );
+    }
     if (!outcome.isSucceeded) {
       return outcome;
     }
@@ -533,6 +660,15 @@ class KeyManagerService extends ChangeNotifier {
     );
     await _assertSameKey(umk, verifiedUmk);
 
+    if (generation != _syncGeneration ||
+        _activeUserId != userId ||
+        _status != UserKeyStatus.unlocked) {
+      return const PasskeyPrfRegistrationOutcome(
+        status: PasskeyPrfStatus.cancelled,
+        errorMessage: 'Sign-in session changed before Passkey setup finished.',
+      );
+    }
+
     final updatedProfile = profile.copyWithPasskey(
       passkeyWrap: passkeyWrap,
       credentialId: credId,
@@ -540,6 +676,12 @@ class KeyManagerService extends ChangeNotifier {
       rpId: outcome.rpId!,
     );
     await _remoteStore.saveProfile(userId, updatedProfile);
+    if (generation != _syncGeneration || _activeUserId != userId) {
+      return const PasskeyPrfRegistrationOutcome(
+        status: PasskeyPrfStatus.cancelled,
+        errorMessage: 'Sign-in session changed before Passkey setup finished.',
+      );
+    }
     _activeProfile = updatedProfile;
     notifyListeners();
     return outcome;
@@ -554,6 +696,40 @@ class KeyManagerService extends ChangeNotifier {
     _lastErrorMessage = null;
     _status = UserKeyStatus.loading;
     notifyListeners();
+  }
+
+  /// Persists [umk] into [_keyStore] only if [generation] is still current,
+  /// immediately deleting the key again if [lock] or another [syncForUser]
+  /// invalidated [generation] while the keystore write was in flight.
+  Future<bool> _saveUmkIfGenerationCurrent({
+    required String userId,
+    required SecretKey umk,
+    required UserE2eeProfile profile,
+    required int generation,
+  }) async {
+    if (generation != _syncGeneration) return false;
+    await _keyStore.saveUserMasterKey(userId: userId, key: umk);
+    if (generation != _syncGeneration) {
+      try {
+        await _keyStore.deleteUserMasterKey(userId);
+      } catch (e, st) {
+        logger?.warning(
+          'Failed to delete stale UMK written during concurrent sign-out',
+          category: 'security',
+          error: e,
+          stackTrace: st,
+        );
+      }
+      return false;
+    }
+
+    _activeUserId = userId;
+    _activeProfile = profile;
+    _cachedUmk = umk;
+    _lastErrorMessage = null;
+    _status = UserKeyStatus.unlocked;
+    notifyListeners();
+    return true;
   }
 
   Future<void> _assertSameKey(SecretKey a, SecretKey b) async {
@@ -598,4 +774,28 @@ class NoOpKeyManagerService extends KeyManagerService {
 
   @override
   void lock() {}
+}
+
+class _AlwaysFailingUserKeyRemoteStore implements UserKeyRemoteStore {
+  final String message;
+
+  const _AlwaysFailingUserKeyRemoteStore(this.message);
+
+  @override
+  Future<UserE2eeProfile> readProfile(String userId) async {
+    throw StateError(message);
+  }
+
+  @override
+  Future<void> saveInitialProfile(
+    String userId,
+    UserE2eeProfile profile,
+  ) async {
+    throw StateError(message);
+  }
+
+  @override
+  Future<void> saveProfile(String userId, UserE2eeProfile profile) async {
+    throw StateError(message);
+  }
 }

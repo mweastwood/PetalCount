@@ -563,6 +563,329 @@ void main() {
       expect(resOk.statusCode, 200);
       expect((resOk.responseData as Map)['success'], isTrue);
       expect((resOk.responseData as Map)['challengeId'], isA<String>());
+
+      // Non-string displayName -> 400 (not 500)
+      final resBadDisplayName = TestHttpResponse();
+      await handleWebAuthnRegisterOptions(
+        TestHttpRequest(
+          method: 'POST',
+          headers: {'authorization': 'Bearer good_token'},
+          body: {'rpId': 'petal-count-dev.web.app', 'displayName': 12345},
+        ),
+        resBadDisplayName,
+        db: db,
+        auth: auth,
+      );
+      expect(resBadDisplayName.statusCode, 400);
+    });
+
+    test('rejects weak RSA COSE keys and AT flag on assertion authData',
+        () async {
+      // Leading-zero padded RSA modulus (< 2048 true bits)
+      final paddedModulus = Uint8List(256)..[128] = 0x80;
+      expect(
+        () => parseCosePublicKey({
+          1: 3,
+          3: -257,
+          -1: paddedModulus,
+          -2: Uint8List.fromList([0x01, 0x00, 0x01]),
+        }),
+        throwsA(isA<WebAuthnFormatException>()),
+      );
+
+      // High bit < 0x80 on 256-byte modulus (2047-bit modulus)
+      final shortBitModulus = Uint8List(256)..[0] = 0x7F;
+      expect(
+        () => parseCosePublicKey({
+          1: 3,
+          3: -257,
+          -1: shortBitModulus,
+          -2: Uint8List.fromList([0x01, 0x00, 0x01]),
+        }),
+        throwsA(isA<WebAuthnFormatException>()),
+      );
+
+      // Degenerate/even RSA exponents (e=1, e=2, leading zero)
+      final validModulus = Uint8List(256)..[0] = 0x80;
+      for (final badExp in [
+        Uint8List.fromList([0x01]),
+        Uint8List.fromList([0x02]),
+        Uint8List.fromList([0x00, 0x03]),
+      ]) {
+        expect(
+          () => parseCosePublicKey({
+            1: 3,
+            3: -257,
+            -1: validModulus,
+            -2: badExp,
+          }),
+          throwsA(isA<WebAuthnFormatException>()),
+        );
+      }
+
+      // Assertion authData must reject AT flag (0x40)
+      final keyPair = await Ed25519().newKeyPair();
+      final pubKey = await keyPair.extractPublicKey();
+      final authDataWithAt = await _buildAuthData(
+        rpId: 'petal-count-dev.web.app',
+        flags: 0x45,
+        credentialId: Uint8List.fromList([1, 2, 3, 4]),
+        coseKey: {1: 1, 3: -8, -1: 6, -2: Uint8List.fromList(pubKey.bytes)},
+      );
+      expect(
+        () => parseAuthenticatorData(
+          authDataWithAt,
+          requireAttestedCredentialData: false,
+        ),
+        throwsA(isA<WebAuthnFormatException>()),
+      );
+    });
+
+    test(
+        'enforces signCount regression (including 0), crossOrigin, duplicate cred, replaceCredentialId, and evalByCredential',
+        () async {
+      final db = MockFirestoreDatabase();
+      const user = DecodedIdToken(uid: 'uid_sec', email: 'sec@example.com');
+      const rpId = 'petal-count-dev.web.app';
+      final rp = WebAuthnRpService(
+        db: db,
+        config: const WebAuthnRpConfig(allowedRpIds: {rpId}),
+      );
+
+      final kp1 = await Ed25519().newKeyPair();
+      final pub1 = await kp1.extractPublicKey();
+      final cred1Bytes = Uint8List.fromList(List.generate(16, (i) => i + 1));
+      final cred1 = PetalCrypto.encodeBase64Url(cred1Bytes);
+
+      // Register cred1 with signCount = 5
+      final reg1 = await rp.createRegistrationOptions(user: user, rpId: rpId);
+      final reg1Cd = utf8.encode(
+        jsonEncode(
+          _buildClientData(
+            type: 'webauthn.create',
+            challenge: (reg1['options'] as Map)['challenge'] as String,
+            origin: 'https://$rpId',
+          ),
+        ),
+      );
+      final reg1Att = await _buildAttestationObject(
+        rpId: rpId,
+        credentialId: cred1Bytes,
+        signCount: 5,
+        coseKey: {1: 1, 3: -8, -1: 6, -2: Uint8List.fromList(pub1.bytes)},
+      );
+      await rp.verifyRegistration(
+        user: user,
+        challengeId: reg1['challengeId'] as String,
+        prfEnabled: true,
+        credential: {
+          'id': cred1,
+          'rawId': cred1,
+          'response': {
+            'clientDataJSON': PetalCrypto.encodeBase64Url(reg1Cd),
+            'attestationObject': PetalCrypto.encodeBase64Url(reg1Att),
+          },
+        },
+      );
+
+      // Duplicate credential registration without allowReplace -> 409
+      final regDup = await rp.createRegistrationOptions(user: user, rpId: rpId);
+      final regDupCd = utf8.encode(
+        jsonEncode(
+          _buildClientData(
+            type: 'webauthn.create',
+            challenge: (regDup['options'] as Map)['challenge'] as String,
+            origin: 'https://$rpId',
+          ),
+        ),
+      );
+      await expectLater(
+        () => rp.verifyRegistration(
+          user: user,
+          challengeId: regDup['challengeId'] as String,
+          credential: {
+            'id': cred1,
+            'rawId': cred1,
+            'response': {
+              'clientDataJSON': PetalCrypto.encodeBase64Url(regDupCd),
+              'attestationObject': PetalCrypto.encodeBase64Url(reg1Att),
+            },
+          },
+        ),
+        throwsA(
+          isA<WebAuthnRpException>()
+              .having((e) => e.statusCode, 'statusCode', 409)
+              .having((e) => e.code, 'code', 'credential_already_registered'),
+        ),
+      );
+
+      // crossOrigin: true rejected
+      final regCross =
+          await rp.createRegistrationOptions(user: user, rpId: rpId);
+      final regCrossCd = utf8.encode(
+        jsonEncode(
+          _buildClientData(
+            type: 'webauthn.create',
+            challenge: (regCross['options'] as Map)['challenge'] as String,
+            origin: 'https://$rpId',
+            crossOrigin: true,
+          ),
+        ),
+      );
+      await expectLater(
+        () => rp.verifyRegistration(
+          user: user,
+          challengeId: regCross['challengeId'] as String,
+          credential: {
+            'id': cred1,
+            'rawId': cred1,
+            'response': {
+              'clientDataJSON': PetalCrypto.encodeBase64Url(regCrossCd),
+              'attestationObject': PetalCrypto.encodeBase64Url(reg1Att),
+            },
+          },
+        ),
+        throwsA(
+          isA<WebAuthnRpException>()
+              .having((e) => e.code, 'code', 'cross_origin_disallowed'),
+        ),
+      );
+
+      // signCount regression (0 <= 5 AND 5 <= 5) both rejected!
+      for (final badSignCount in [0, 5]) {
+        final authOpts =
+            await rp.createAuthenticationOptions(user: user, rpId: rpId);
+        final cd = utf8.encode(
+          jsonEncode(
+            _buildClientData(
+              type: 'webauthn.get',
+              challenge: (authOpts['options'] as Map)['challenge'] as String,
+              origin: 'https://$rpId',
+            ),
+          ),
+        );
+        final ad = await _buildAuthData(
+          rpId: rpId,
+          flags: 0x05,
+          signCount: badSignCount,
+        );
+        final hash = (await Sha256().hash(cd)).bytes;
+        final sig = await Ed25519()
+            .sign(Uint8List.fromList([...ad, ...hash]), keyPair: kp1);
+        await expectLater(
+          () => rp.verifyAuthentication(
+            user: user,
+            challengeId: authOpts['challengeId'] as String,
+            credential: {
+              'id': cred1,
+              'rawId': cred1,
+              'response': {
+                'clientDataJSON': PetalCrypto.encodeBase64Url(cd),
+                'authenticatorData': PetalCrypto.encodeBase64Url(ad),
+                'signature': PetalCrypto.encodeBase64Url(sig.bytes),
+              },
+            },
+          ),
+          throwsA(
+            isA<WebAuthnRpException>()
+                .having((e) => e.code, 'code', 'sign_count_regression'),
+          ),
+        );
+      }
+
+      // Register second credential -> authOptions emits evalByCredential map
+      final kp2 = await Ed25519().newKeyPair();
+      final pub2 = await kp2.extractPublicKey();
+      final cred2Bytes = Uint8List.fromList(List.generate(16, (i) => i + 50));
+      final cred2 = PetalCrypto.encodeBase64Url(cred2Bytes);
+      final reg2 = await rp.createRegistrationOptions(user: user, rpId: rpId);
+      final reg2Cd = utf8.encode(
+        jsonEncode(
+          _buildClientData(
+            type: 'webauthn.create',
+            challenge: (reg2['options'] as Map)['challenge'] as String,
+            origin: 'https://$rpId',
+          ),
+        ),
+      );
+      final reg2Att = await _buildAttestationObject(
+        rpId: rpId,
+        credentialId: cred2Bytes,
+        coseKey: {1: 1, 3: -8, -1: 6, -2: Uint8List.fromList(pub2.bytes)},
+      );
+      await rp.verifyRegistration(
+        user: user,
+        challengeId: reg2['challengeId'] as String,
+        prfEnabled: true,
+        credential: {
+          'id': cred2,
+          'rawId': cred2,
+          'response': {
+            'clientDataJSON': PetalCrypto.encodeBase64Url(reg2Cd),
+            'attestationObject': PetalCrypto.encodeBase64Url(reg2Att),
+          },
+        },
+      );
+
+      final multiAuthOpts =
+          await rp.createAuthenticationOptions(user: user, rpId: rpId);
+      final prfExt = ((multiAuthOpts['options'] as Map)['extensions']
+          as Map)['prf'] as Map;
+      expect(prfExt.containsKey('evalByCredential'), isTrue);
+      final evalByCred = prfExt['evalByCredential'] as Map;
+      expect(evalByCred.keys, containsAll([cred1, cred2]));
+
+      // replaceCredentialId excludes cred2 but omits cred1 and cleans up cred1
+      final kp3 = await Ed25519().newKeyPair();
+      final pub3 = await kp3.extractPublicKey();
+      final cred3Bytes = Uint8List.fromList(List.generate(16, (i) => i + 90));
+      final cred3 = PetalCrypto.encodeBase64Url(cred3Bytes);
+      final regReplace = await rp.createRegistrationOptions(
+        user: user,
+        rpId: rpId,
+        replaceCredentialId: cred1,
+      );
+      final excludedIds =
+          ((regReplace['options'] as Map)['excludeCredentials'] as List)
+              .map((e) => (e as Map)['id'])
+              .toList();
+      expect(excludedIds, isNot(contains(cred1)));
+      expect(excludedIds, contains(cred2));
+
+      final reg3Cd = utf8.encode(
+        jsonEncode(
+          _buildClientData(
+            type: 'webauthn.create',
+            challenge: (regReplace['options'] as Map)['challenge'] as String,
+            origin: 'https://$rpId',
+          ),
+        ),
+      );
+      final reg3Att = await _buildAttestationObject(
+        rpId: rpId,
+        credentialId: cred3Bytes,
+        coseKey: {1: 1, 3: -8, -1: 6, -2: Uint8List.fromList(pub3.bytes)},
+      );
+      await rp.verifyRegistration(
+        user: user,
+        challengeId: regReplace['challengeId'] as String,
+        prfEnabled: true,
+        credential: {
+          'id': cred3,
+          'rawId': cred3,
+          'response': {
+            'clientDataJSON': PetalCrypto.encodeBase64Url(reg3Cd),
+            'attestationObject': PetalCrypto.encodeBase64Url(reg3Att),
+          },
+        },
+      );
+      final oldSnap = await db
+          .collection('users')
+          .doc(user.uid)
+          .collection('passkeys')
+          .doc(cred1)
+          .get();
+      expect(oldSnap.exists, isFalse);
     });
   });
 }

@@ -10,7 +10,7 @@
     "deploy": "firebase deploy --only functions",
     "logs": "firebase functions:log",
     "test": "dart test && npm run test:interop",
-    "test:interop": "npm run build && node test/bundle_interop_test.js"
+    "test:interop": "npm run build && node test/bundle_interop_test.js && node test/passkeys_bundle_test.js"
   },
   "engines": {
     "node": "22"

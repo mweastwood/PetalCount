@@ -15,8 +15,9 @@
     "public": "app/build/web",
     "ignore": [
       "firebase.json",
-      "**/.*",
-      "!**/.well-known/**",
+      ".git/**",
+      ".firebase/**",
+      "**/.DS_Store",
       "**/node_modules/**"
     ],
     "headers": [

@@ -44,6 +44,8 @@ class _FakeWebAuthnRpClient implements WebAuthnRpClient {
     required String idToken,
     required String rpId,
     String? displayName,
+    String? replaceCredentialId,
+    bool allowReplace = false,
   }) async {
     return WebAuthnRegistrationChallenge(
       challengeId: 'reg_challenge_1',

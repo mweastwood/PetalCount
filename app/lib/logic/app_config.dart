@@ -50,8 +50,8 @@ class AppConfig {
     required AppEnvironment environment,
     String override = '',
   }) {
-    final trimmed = override.trim().replaceFirst(RegExp(r'/+$'), '');
-    if (trimmed.isEmpty) {
+    final rawTrimmed = override.trim();
+    if (rawTrimmed.isEmpty) {
       return switch (environment) {
         AppEnvironment.prod =>
           'https://us-central1-petal-count-prod.cloudfunctions.net',
@@ -59,6 +59,7 @@ class AppConfig {
           'https://us-central1-petal-count-dev.cloudfunctions.net',
       };
     }
+    final trimmed = rawTrimmed.replaceFirst(RegExp(r'/+$'), '');
 
     final uri = Uri.tryParse(trimmed);
     final isHttps = uri != null && uri.scheme == 'https' && uri.host.isNotEmpty;

@@ -43,6 +43,7 @@ class _KeySetupScreenState extends State<KeySetupScreen> {
   bool _passkeySupported = false;
   bool _passkeySkipped = false;
   bool _isRegisteringPasskey = false;
+  bool _isExporting = false;
   PasskeyPrfRegistrationOutcome? _passkeyOutcome;
   bool _hasConfirmedBackup = false;
   bool _isCompleting = false;
@@ -52,14 +53,16 @@ class _KeySetupScreenState extends State<KeySetupScreen> {
   void initState() {
     super.initState();
     _keyManager = widget.keyManager ?? Services.keyManager;
-    _initializeSetup();
+    unawaited(_initializeSetup(resetUi: false));
   }
 
-  Future<void> _initializeSetup() async {
-    setState(() {
-      _isInitializing = true;
-      _errorMessage = null;
-    });
+  Future<void> _initializeSetup({bool resetUi = true}) async {
+    if (resetUi) {
+      setState(() {
+        _isInitializing = true;
+        _errorMessage = null;
+      });
+    }
     try {
       final results = await Future.wait<Object>([
         _keyManager.createSetupDraft(widget.userId),
@@ -104,6 +107,17 @@ class _KeySetupScreenState extends State<KeySetupScreen> {
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
+  bool get _hasPendingPasskeyVerification {
+    final outcome = _passkeyOutcome;
+    return outcome != null &&
+        !outcome.isSucceeded &&
+        outcome.status != PasskeyPrfStatus.prfUnsupported &&
+        outcome.status != PasskeyPrfStatus.passkeysUnavailable &&
+        outcome.credentialId != null &&
+        outcome.prfSalt != null &&
+        outcome.rpId != null;
+  }
+
   Future<void> _onRegisterPasskey() async {
     if (_isRegisteringPasskey || _isCompleting) return;
     setState(() {
@@ -128,10 +142,38 @@ class _KeySetupScreenState extends State<KeySetupScreen> {
         return;
       }
 
+      // If step 1 already registered the credential and only step 2
+      // (authenticate for PRF output) failed or was cancelled, resume step 2
+      // directly without re-creating the credential.
+      if (_hasPendingPasskeyVerification) {
+        final pending = _passkeyOutcome!;
+        final authOutcome = await _keyManager.passkeyPrf
+            .authenticateAndDeriveWrappingKey(
+              userId: widget.userId,
+              idToken: idToken,
+              rpId: pending.rpId,
+              credentialId: pending.credentialId,
+              expectedPrfSalt: pending.prfSalt,
+            );
+        if (!mounted) return;
+        setState(() {
+          _passkeyOutcome = PasskeyPrfRegistrationOutcome(
+            status: authOutcome.status,
+            credentialId: pending.credentialId,
+            prfSalt: pending.prfSalt,
+            rpId: pending.rpId,
+            wrappingKey: authOutcome.wrappingKey,
+            errorMessage: authOutcome.errorMessage,
+          );
+        });
+        return;
+      }
+
       final outcome = await _keyManager.passkeyPrf.registerAndDeriveWrappingKey(
         userId: widget.userId,
         idToken: idToken,
         displayName: widget.userEmail,
+        allowReplace: true,
       );
       if (!mounted) return;
       setState(() {
@@ -172,7 +214,8 @@ class _KeySetupScreenState extends State<KeySetupScreen> {
 
   Future<void> _onDownloadText() async {
     final draft = _draft;
-    if (draft == null) return;
+    if (draft == null || _isExporting) return;
+    setState(() => _isExporting = true);
     try {
       if (widget.onDownloadText != null) {
         await widget.onDownloadText!(draft.formattedRecoveryKey);
@@ -193,12 +236,17 @@ class _KeySetupScreenState extends State<KeySetupScreen> {
       );
       if (!mounted) return;
       _showSnackBar('Could not export Recovery Key file. Try Copy instead.');
+    } finally {
+      if (mounted) {
+        setState(() => _isExporting = false);
+      }
     }
   }
 
   Future<void> _onPrintPdf() async {
     final draft = _draft;
-    if (draft == null) return;
+    if (draft == null || _isExporting) return;
+    setState(() => _isExporting = true);
     try {
       if (widget.onPrintPdf != null) {
         await widget.onPrintPdf!(draft.formattedRecoveryKey);
@@ -219,6 +267,10 @@ class _KeySetupScreenState extends State<KeySetupScreen> {
       );
       if (!mounted) return;
       _showSnackBar('Could not create printable PDF. Try Copy instead.');
+    } finally {
+      if (mounted) {
+        setState(() => _isExporting = false);
+      }
     }
   }
 
@@ -240,6 +292,11 @@ class _KeySetupScreenState extends State<KeySetupScreen> {
         draft: draft,
         passkeyOutcome: _passkeyOutcome,
       );
+    } on E2eeAlreadyInitializedException {
+      // Another device finished onboarding first — sync so AuthGate transitions
+      // cleanly to KeyUnlockScreen instead of overwriting existing wraps.
+      if (!mounted) return;
+      await _keyManager.syncForUser(widget.userId);
     } catch (e, st) {
       Services.logger.error(
         'Failed to save E2EE setup wraps',
@@ -501,6 +558,8 @@ class _KeySetupScreenState extends State<KeySetupScreen> {
                     label: Text(
                       _isRegisteringPasskey
                           ? 'Registering Passkey...'
+                          : _hasPendingPasskeyVerification
+                          ? 'Finish Passkey Setup'
                           : 'Set Up Passkey',
                     ),
                   ),
@@ -623,13 +682,13 @@ class _KeySetupScreenState extends State<KeySetupScreen> {
                 ),
                 OutlinedButton.icon(
                   key: const Key('download_recovery_key_button'),
-                  onPressed: _onDownloadText,
+                  onPressed: _isExporting ? null : _onDownloadText,
                   icon: const Icon(Icons.download, size: 18),
                   label: const Text('Download'),
                 ),
                 OutlinedButton.icon(
                   key: const Key('print_recovery_key_button'),
-                  onPressed: _onPrintPdf,
+                  onPressed: _isExporting ? null : _onPrintPdf,
                   icon: const Icon(Icons.print_outlined, size: 18),
                   label: const Text('Print / PDF'),
                 ),

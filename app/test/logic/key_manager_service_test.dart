@@ -1,9 +1,13 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:petal_count/logic/logic.dart';
 
 class _StubPasskeyPrfService implements PasskeyPrfService {
   PasskeyPrfRegistrationOutcome? nextRegistrationOutcome;
   PasskeyPrfAuthOutcome? nextAuthOutcome;
+  Completer<PasskeyPrfAuthOutcome>? pendingAuthCompleter;
 
   @override
   Future<bool> isPasskeySupported() async => true;
@@ -14,6 +18,8 @@ class _StubPasskeyPrfService implements PasskeyPrfService {
     required String idToken,
     String? rpId,
     String? displayName,
+    String? replaceCredentialId,
+    bool allowReplace = false,
   }) async {
     return nextRegistrationOutcome ??
         const PasskeyPrfRegistrationOutcome(
@@ -29,6 +35,9 @@ class _StubPasskeyPrfService implements PasskeyPrfService {
     String? credentialId,
     String? expectedPrfSalt,
   }) async {
+    if (pendingAuthCompleter != null) {
+      return pendingAuthCompleter!.future;
+    }
     return nextAuthOutcome ??
         const PasskeyPrfAuthOutcome(status: PasskeyPrfStatus.failed);
   }
@@ -213,13 +222,96 @@ void main() {
     );
 
     test(
-      'fails closed with UserKeyStatus.error on remote read failure',
+      'rejects concurrent second-device onboarding via E2eeAlreadyInitializedException',
+      () async {
+        final draftDeviceA = await manager.createSetupDraft('uid_race');
+        final draftDeviceB = await manager.createSetupDraft('uid_race');
+
+        await manager.completeSetup(draft: draftDeviceA);
+        await expectLater(
+          () => manager.completeSetup(draft: draftDeviceB),
+          throwsA(isA<E2eeAlreadyInitializedException>()),
+        );
+
+        // Device A's Recovery Key still unlocks the persisted profile
+        manager.lock();
+        await keyStore.clearCloudKeys();
+        await manager.syncForUser('uid_race');
+        await manager.unlockWithRecoveryKey(
+          userId: 'uid_race',
+          rawRecoveryKey: draftDeviceA.formattedRecoveryKey,
+        );
+        expect(
+          await manager.cachedUserMasterKey!.extractBytes(),
+          await draftDeviceA.userMasterKey.extractBytes(),
+        );
+      },
+    );
+
+    test(
+      'aborts unlockWithPasskey without leaking UMK to KeyStore if sign-out races mid-ceremony',
+      () async {
+        final draft = await manager.createSetupDraft('uid_signout_race');
+        final passkeyKey = await PetalCrypto.generateRandomKey();
+        await manager.completeSetup(
+          draft: draft,
+          passkeyOutcome: PasskeyPrfRegistrationOutcome(
+            status: PasskeyPrfStatus.succeeded,
+            credentialId: 'cred_race',
+            prfSalt: 'salt_race',
+            rpId: 'petal-count-dev.web.app',
+            wrappingKey: passkeyKey,
+          ),
+        );
+        manager.lock();
+        await keyStore.clearCloudKeys();
+        await manager.syncForUser('uid_signout_race');
+
+        final completer = Completer<PasskeyPrfAuthOutcome>();
+        passkeyPrf.pendingAuthCompleter = completer;
+
+        final unlockFuture = manager.unlockWithPasskey(
+          userId: 'uid_signout_race',
+          idToken: 'tok_race',
+        );
+
+        // User signs out while platform passkey prompt is open
+        manager.lock();
+        await keyStore.clearCloudKeys();
+
+        completer.complete(
+          PasskeyPrfAuthOutcome(
+            status: PasskeyPrfStatus.succeeded,
+            credentialId: 'cred_race',
+            wrappingKey: passkeyKey,
+          ),
+        );
+
+        final outcome = await unlockFuture;
+        expect(outcome.status, PasskeyPrfStatus.cancelled);
+        expect(manager.cachedUserMasterKey, isNull);
+        expect(manager.status, isNot(UserKeyStatus.unlocked));
+        expect(await keyStore.readUserMasterKey('uid_signout_race'), isNull);
+      },
+    );
+
+    test(
+      'fails closed with UserKeyStatus.error on remote read failure and failed factory',
       () async {
         remoteStore.nextReadError = Exception('Firestore offline');
         await manager.syncForUser('uid_offline');
         expect(manager.status, UserKeyStatus.error);
         expect(manager.lastErrorMessage, isNotNull);
         expect(manager.cachedUserMasterKey, isNull);
+
+        final failedMgr = KeyManagerService.failed(
+          keyStore: keyStore,
+          passkeyPrf: passkeyPrf,
+          errorMessage: 'Init failed',
+        );
+        addTearDown(failedMgr.dispose);
+        expect(failedMgr.isEnforced, isTrue);
+        expect(failedMgr.status, UserKeyStatus.error);
       },
     );
   });
@@ -245,8 +337,55 @@ void main() {
             generatedAt: DateTime.utc(2026, 12, 25),
           );
       expect(pdfBytes.length, greaterThan(500));
-      // PDF magic header "%PDF-"
       expect(String.fromCharCodes(pdfBytes.sublist(0, 5)), '%PDF-');
     });
+
+    test(
+      'deletes temporary plaintext Recovery Key files after share completes or throws',
+      () async {
+        final tempDir = await Directory.systemTemp.createTemp(
+          'petalcount_recovery_kit_test_',
+        );
+        addTearDown(() async {
+          if (await tempDir.exists()) {
+            await tempDir.delete(recursive: true);
+          }
+        });
+
+        final recoveryKey = await RecoveryKeyCodec.encode(
+          await PetalCrypto.generateRandomKey(),
+        );
+
+        String? sharedTxtPath;
+        await RecoveryKitExportService.exportPlainTextKit(
+          formattedRecoveryKey: recoveryKey,
+          tempDirectoryOverride: tempDir,
+          shareHandlerOverride: (path, mime, subject) async {
+            sharedTxtPath = path;
+            expect(await File(path).exists(), isTrue);
+            expect(await File(path).readAsString(), contains(recoveryKey));
+          },
+        );
+        expect(sharedTxtPath, isNotNull);
+        expect(await File(sharedTxtPath!).exists(), isFalse);
+
+        // Even when sharing throws, the temp PDF file must still be deleted.
+        String? sharedPdfPath;
+        await expectLater(
+          () => RecoveryKitExportService.exportPdfKit(
+            formattedRecoveryKey: recoveryKey,
+            tempDirectoryOverride: tempDir,
+            shareHandlerOverride: (path, mime, subject) async {
+              sharedPdfPath = path;
+              expect(await File(path).exists(), isTrue);
+              throw Exception('Share sheet dismissed');
+            },
+          ),
+          throwsException,
+        );
+        expect(sharedPdfPath, isNotNull);
+        expect(await File(sharedPdfPath!).exists(), isFalse);
+      },
+    );
   });
 }

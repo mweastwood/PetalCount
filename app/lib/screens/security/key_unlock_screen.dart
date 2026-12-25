@@ -45,6 +45,7 @@ class _KeyUnlockScreenState extends State<KeyUnlockScreen> {
 
   @override
   void dispose() {
+    _recoveryController.clear();
     _recoveryController.dispose();
     super.dispose();
   }
@@ -267,6 +268,8 @@ class _KeyUnlockScreenState extends State<KeyUnlockScreen> {
                       enableSuggestions: false,
                       minLines: 2,
                       maxLines: 4,
+                      textInputAction: TextInputAction.done,
+                      onSubmitted: (_) => _onUnlockWithRecoveryKey(),
                       textCapitalization: TextCapitalization.characters,
                       style: const TextStyle(
                         fontFamily: 'monospace',

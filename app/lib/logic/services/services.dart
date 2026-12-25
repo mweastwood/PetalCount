@@ -146,9 +146,22 @@ class Services {
         keyManager = NoOpKeyManagerService();
       }
     } catch (e, st) {
-      keyManager = NoOpKeyManagerService();
+      if (db is FirebaseDatabaseService) {
+        // Fail closed in cloud mode — never fall back to NoOpKeyManagerService
+        // which would bypass E2EE key onboarding/unlock enforcement.
+        keyManager = KeyManagerService.failed(
+          keyStore: keyStore,
+          passkeyPrf: passkeyPrf,
+          errorMessage:
+              'Could not initialize encryption key manager. Please restart '
+              'the app or sign in again.',
+          logger: logger,
+        );
+      } else {
+        keyManager = NoOpKeyManagerService();
+      }
       logger.error(
-        'Exception initializing KeyManagerService, falling back to NoOpKeyManagerService',
+        'Exception initializing KeyManagerService',
         category: 'security',
         error: e,
         stackTrace: st,
@@ -177,13 +190,49 @@ class Services {
     }
   }
 
+  static Future<void>? _pendingCloudKeyClear;
+
+  /// Clears cached cloud encryption keys and tracks the in-flight operation so
+  /// callers like [AuthGate] can await completion before reading keys for a
+  /// subsequent sign-in.
+  static Future<void> clearCloudKeysTracked() {
+    final tracked = keyStore.clearCloudKeys().catchError((
+      Object e,
+      StackTrace st,
+    ) {
+      logger.error(
+        'Failed to clear cached cloud keys',
+        category: 'security',
+        error: e,
+        stackTrace: st,
+      );
+    });
+    _pendingCloudKeyClear = tracked;
+    return tracked.whenComplete(() {
+      if (identical(_pendingCloudKeyClear, tracked)) {
+        _pendingCloudKeyClear = null;
+      }
+    });
+  }
+
+  /// Waits for any in-flight cloud key cleanup triggered by sign-out or an
+  /// auth state drop before reading keys for a newly signed-in user.
+  static Future<void> awaitPendingCloudKeyClear() async {
+    final pending = _pendingCloudKeyClear;
+    if (pending != null) {
+      try {
+        await pending;
+      } catch (_) {}
+    }
+  }
+
   /// Centralized sign-out that always locks in-memory keys and wipes cached
   /// cloud encryption keys before signing out of [db], guaranteeing sign-out
   /// completes even if key-store cleanup encounters a platform error.
   static Future<void> signOut() async {
     try {
       keyManager.lock();
-      await keyStore.clearCloudKeys();
+      await clearCloudKeysTracked();
     } catch (e, st) {
       logger.error(
         'Failed to clear cached cloud keys during sign-out',

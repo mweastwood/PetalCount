@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:dynamic_color/dynamic_color.dart';
 
@@ -94,7 +96,7 @@ class AuthGate extends StatefulWidget {
 
 class _AuthGateState extends State<AuthGate> {
   String? _lastSignedInUid;
-  String? _scheduledSyncUid;
+  String? _inFlightSyncUid;
 
   KeyManagerService get _keyManager => widget.keyManager ?? Services.keyManager;
 
@@ -105,34 +107,26 @@ class _AuthGateState extends State<AuthGate> {
         _keyManager.lock();
       });
     }
-    Services.keyStore.clearCloudKeys().catchError((Object e, StackTrace st) {
-      Services.logger.error(
-        'Failed to clear cached cloud keys after auth state drop',
-        category: 'security',
-        error: e,
-        stackTrace: st,
-      );
-    });
+    unawaited(Services.clearCloudKeysTracked());
   }
 
   void _scheduleKeySync(String uid, {bool clearPreviousCloudKeys = false}) {
-    _scheduledSyncUid = uid;
+    _inFlightSyncUid = uid;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
-      if (!mounted || _scheduledSyncUid != uid) return;
-      if (clearPreviousCloudKeys) {
-        try {
-          await Services.keyStore.clearCloudKeys();
-        } catch (e, st) {
-          Services.logger.error(
-            'Failed to clear cached cloud keys on account switch',
-            category: 'security',
-            error: e,
-            stackTrace: st,
-          );
+      try {
+        if (!mounted || _inFlightSyncUid != uid) return;
+        if (clearPreviousCloudKeys) {
+          await Services.clearCloudKeysTracked();
+        } else {
+          await Services.awaitPendingCloudKeyClear();
         }
-        if (!mounted || _scheduledSyncUid != uid) return;
+        if (!mounted || _inFlightSyncUid != uid) return;
+        await _keyManager.syncForUser(uid);
+      } finally {
+        if (_inFlightSyncUid == uid) {
+          _inFlightSyncUid = null;
+        }
       }
-      await _keyManager.syncForUser(uid);
     });
   }
 
@@ -153,7 +147,7 @@ class _AuthGateState extends State<AuthGate> {
         if (user == null) {
           if (_lastSignedInUid != null) {
             _lastSignedInUid = null;
-            _scheduledSyncUid = null;
+            _inFlightSyncUid = null;
             _clearCloudKeysOnAuthDrop();
           }
           return const LoginScreen();
@@ -165,7 +159,7 @@ class _AuthGateState extends State<AuthGate> {
 
         if (keyManager.isEnforced) {
           if (switchedAccount ||
-              (_scheduledSyncUid != user.uid &&
+              (_inFlightSyncUid != user.uid &&
                   keyManager.activeUserId != user.uid)) {
             _scheduleKeySync(user.uid, clearPreviousCloudKeys: switchedAccount);
           }
@@ -173,6 +167,12 @@ class _AuthGateState extends State<AuthGate> {
           return ListenableBuilder(
             listenable: keyManager,
             builder: (context, _) {
+              // If keyManager was locked (e.g. db.signOut() failed after lock()),
+              // re-trigger sync instead of wedging on an infinite spinner.
+              if (keyManager.activeUserId != user.uid &&
+                  _inFlightSyncUid != user.uid) {
+                _scheduleKeySync(user.uid);
+              }
               if (keyManager.activeUserId != user.uid ||
                   keyManager.status == UserKeyStatus.loading) {
                 return const Scaffold(

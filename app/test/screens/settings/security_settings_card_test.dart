@@ -242,6 +242,26 @@ void main() {
 
         expect(keyManager.activeProfile?.hasPasskeyWrap, isTrue);
         expect(find.text('Replace'), findsOneWidget);
+
+        // Tapping Replace must show confirmation dialog before replacing
+        await tester.tap(
+          find.byKey(const Key('enroll_passkey_settings_button')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Replace Encryption Passkey?'), findsOneWidget);
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+        expect(passkeyPrf.registerCalls, 1);
+
+        await tester.tap(
+          find.byKey(const Key('enroll_passkey_settings_button')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const Key('confirm_replace_passkey_button')),
+        );
+        await tester.pumpAndSettle();
+        expect(passkeyPrf.registerCalls, 2);
       },
     );
   });
@@ -249,6 +269,7 @@ void main() {
 
 class _FakePasskeyPrfService implements PasskeyPrfService {
   final PasskeyPrfRegistrationOutcome outcome;
+  int registerCalls = 0;
 
   _FakePasskeyPrfService({required this.outcome});
 
@@ -261,7 +282,12 @@ class _FakePasskeyPrfService implements PasskeyPrfService {
     required String idToken,
     String? rpId,
     String? displayName,
-  }) async => outcome;
+    String? replaceCredentialId,
+    bool allowReplace = false,
+  }) async {
+    registerCalls++;
+    return outcome;
+  }
 
   @override
   Future<PasskeyPrfAuthOutcome> authenticateAndDeriveWrappingKey({
