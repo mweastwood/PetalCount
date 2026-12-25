@@ -6,6 +6,8 @@ import 'package:firebase_core_platform_interface/firebase_core_platform_interfac
 import 'package:flutter_test/flutter_test.dart';
 import 'package:petal_count/logic/services/database_service.dart';
 import 'package:petal_count/logic/services/notification/notification_service.dart';
+import 'package:petal_count/logic/services/security/app_lock_service.dart';
+import 'package:petal_count/logic/services/security/key_store_service.dart';
 import 'package:petal_count/logic/services/services.dart';
 
 // =============================================================================
@@ -393,4 +395,65 @@ void main() {
       },
     );
   });
+
+  group('Group 6: Security Services & Centralized Sign-Out', () {
+    test(
+      'Services.init accepts injected KeyStoreService and AppLockService and pre-warms App Lock preference',
+      () async {
+        final keyStore = InMemoryKeyStoreService(initialAppLockEnabled: true);
+        const appLock = UnsupportedAppLockService();
+
+        await Services.init(keyStoreService: keyStore, appLockService: appLock);
+
+        expect(identical(Services.keyStore, keyStore), isTrue);
+        expect(identical(Services.appLock, appLock), isTrue);
+        expect(Services.keyStore.cachedAppLockEnabled, isTrue);
+      },
+    );
+
+    test(
+      'Services.signOut clears cached cloud keys while preserving local DB key and completes db.signOut even if keyStore throws',
+      () async {
+        final keyStore = InMemoryKeyStoreService();
+        final umk = await PetalCrypto.generateRandomKey();
+        final localKey = await PetalCrypto.generateRandomKey();
+        await keyStore.saveUserMasterKey(userId: 'u1', key: umk);
+        await keyStore.saveLocalDatabaseKey(localKey);
+
+        final db = InMemoryDatabaseService();
+        await Services.init(dbService: db, keyStoreService: keyStore);
+        expect(db.currentUser, isNotNull);
+
+        await Services.signOut();
+        expect(await keyStore.readUserMasterKey('u1'), isNull);
+        expect(await keyStore.readLocalDatabaseKey(), isNotNull);
+        expect(db.currentUser, isNull);
+
+        // Even if clearCloudKeys throws, db.signOut still executes
+        final throwingStore = _ThrowingClearKeyStore();
+        final db2 = InMemoryDatabaseService();
+        await Services.init(dbService: db2, keyStoreService: throwingStore);
+        expect(db2.currentUser, isNotNull);
+
+        await Services.signOut();
+        expect(db2.currentUser, isNull);
+        expect(
+          Services.logger.logs.any(
+            (log) =>
+                log.level == LogLevel.error &&
+                log.category == 'security' &&
+                log.message.contains('Failed to clear cached cloud keys'),
+          ),
+          isTrue,
+        );
+      },
+    );
+  });
+}
+
+class _ThrowingClearKeyStore extends InMemoryKeyStoreService {
+  @override
+  Future<void> clearCloudKeys() async {
+    throw Exception('Simulated Keystore error');
+  }
 }

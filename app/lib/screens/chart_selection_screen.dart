@@ -153,7 +153,7 @@ class _ChartSelectionScreenState extends State<ChartSelectionScreen> {
           if (currentChartId == null)
             IconButton(
               icon: const Icon(Icons.logout),
-              onPressed: () => Services.db.signOut(),
+              onPressed: () => Services.signOut(),
             ),
         ],
       ),

@@ -54,6 +54,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ProfileSettingsCard(roleStream: _roleStream),
                 const SizedBox(height: 24),
 
+                // Security & Privacy (Biometric/PIN App Lock)
+                const SecuritySettingsCard(),
+                const SizedBox(height: 24),
+
                 // Base Infertile Pattern (BIP) Configuration
                 if (currentActiveCycle != null) ...[
                   BipConfigCard(activeCycle: currentActiveCycle),
@@ -113,9 +117,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
                 // Logout Button
                 OutlinedButton.icon(
-                  onPressed: () {
-                    Services.db.signOut();
-                    Navigator.of(context).pop();
+                  onPressed: () async {
+                    final navigator = Navigator.of(context);
+                    await Services.signOut();
+                    if (navigator.canPop()) {
+                      navigator.pop();
+                    }
                   },
                   icon: const Icon(Icons.logout, color: Colors.red),
                   label: const Text(

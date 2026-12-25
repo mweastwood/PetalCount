@@ -47,7 +47,86 @@ void main() {
       for (final env in AppEnvironment.values) {
         AppConfig.environment = env;
         expect(AppConfig.googleServerClientId, isNotEmpty);
+        expect(AppConfig.webAuthnRpId, isNotEmpty);
       }
     });
+
+    test('webAuthnRpId resolves flavor defaults when no override is set', () {
+      expect(
+        AppConfig.resolveWebAuthnRpId(environment: AppEnvironment.dev),
+        'petal-count-dev.web.app',
+      );
+      expect(
+        AppConfig.resolveWebAuthnRpId(environment: AppEnvironment.prod),
+        'petal-count-prod.web.app',
+      );
+
+      AppConfig.environment = AppEnvironment.dev;
+      expect(AppConfig.webAuthnRpId, 'petal-count-dev.web.app');
+
+      AppConfig.environment = AppEnvironment.prod;
+      expect(AppConfig.webAuthnRpId, 'petal-count-prod.web.app');
+    });
+
+    test(
+      'resolveWebAuthnRpId normalizes custom override, allows localhost in dev only, and rejects malformed domains',
+      () {
+        expect(
+          AppConfig.resolveWebAuthnRpId(
+            environment: AppEnvironment.prod,
+            override: '  PetalCount.App  ',
+          ),
+          'petalcount.app',
+        );
+        expect(
+          AppConfig.resolveWebAuthnRpId(
+            environment: AppEnvironment.dev,
+            override: '   ',
+          ),
+          'petal-count-dev.web.app',
+        );
+        expect(
+          AppConfig.resolveWebAuthnRpId(
+            environment: AppEnvironment.dev,
+            override: 'localhost',
+          ),
+          'localhost',
+        );
+        expect(
+          () => AppConfig.resolveWebAuthnRpId(
+            environment: AppEnvironment.prod,
+            override: 'localhost',
+          ),
+          throwsArgumentError,
+        );
+
+        for (final invalid in [
+          'https://petalcount.app',
+          'https://petalcount.app/',
+          'petalcount.app/',
+          'petalcount.app/path',
+          'petalcount.app:443',
+          'petalcount.app?foo=1',
+          'petalcount.app#frag',
+          'petal count.app',
+          '.petalcount.app',
+          'petalcount.app.',
+          '-bad.example.com',
+          'bad-.example.com',
+          '127.0.0.1',
+          '192.168.1.1',
+          'singlelabel',
+        ]) {
+          expect(
+            () => AppConfig.resolveWebAuthnRpId(
+              environment: AppEnvironment.prod,
+              override: invalid,
+            ),
+            throwsArgumentError,
+            reason: 'Expected "$invalid" to be rejected',
+          );
+        }
+      },
+    );
   });
 }
