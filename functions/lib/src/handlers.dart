@@ -18,8 +18,9 @@ typedef ProcessCollaboratorFertilityNotificationFn
   MessagingService messaging,
   String chartIdentifier,
   Map<String, dynamic>? previousCycleData,
-  Map<String, dynamic>? currentCycleData,
-);
+  Map<String, dynamic>? currentCycleData, {
+  String? cycleIdentifier,
+});
 
 /// Handler for the `checkDailyObservationsAndNotify` scheduled Cloud Function.
 Future<void> handleCheckDailyObservationsAndNotify({
@@ -144,6 +145,7 @@ Future<void> handleOnCycleWriteNotifyCollaborators(
       processCollaboratorFertilityNotification,
 }) async {
   final chartId = event.params['chartId'];
+  final cycleId = event.params['cycleId'];
   final change = event.data;
   if (chartId == null || chartId.isEmpty || change == null) {
     return;
@@ -161,6 +163,7 @@ Future<void> handleOnCycleWriteNotifyCollaborators(
       chartId,
       previousCycleData,
       currentCycleData,
+      cycleIdentifier: cycleId,
     );
   } catch (error) {
     logError('Error in onCycleWriteNotifyCollaborators:', error);

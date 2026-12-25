@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:io' show Platform;
 
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:core/core.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
@@ -11,6 +13,7 @@ import 'package:timezone/data/latest_all.dart' as tz;
 import 'package:timezone/timezone.dart' as tz;
 
 import '../services.dart';
+import 'encrypted_push_handler.dart';
 import 'notification_service_interface.dart';
 
 class LocalNotificationService implements NotificationService {
@@ -50,7 +53,7 @@ class LocalNotificationService implements NotificationService {
 
   bool get isFcmConfigured => _fcmConfigured;
 
-  @visibleForTesting
+  /// Maps a hash integer into the non-overlapping FCM local notification ID band.
   static int computeFcmNotificationId(int hashCode) {
     final positiveHash = hashCode & 0x7FFFFFFF;
     return fcmNotificationIdOffset + (positiveHash % fcmNotificationIdRange);
@@ -228,15 +231,36 @@ class LocalNotificationService implements NotificationService {
         macOS: iosDetails,
       );
 
-      await _notificationsPlugin.zonedSchedule(
-        id: dailyReminderNotificationId,
-        title: reminderMsg.title,
-        body: reminderMsg.body,
-        scheduledDate: scheduledTzDate,
-        notificationDetails: notificationDetails,
-        androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
-        matchDateTimeComponents: DateTimeComponents.time,
-      );
+      try {
+        await _notificationsPlugin.zonedSchedule(
+          id: dailyReminderNotificationId,
+          title: reminderMsg.title,
+          body: reminderMsg.body,
+          scheduledDate: scheduledTzDate,
+          notificationDetails: notificationDetails,
+          androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
+        );
+      } catch (exactError) {
+        // Android 12+ may disallow exact alarms if the user hasn't granted
+        // SCHEDULE_EXACT_ALARM; fall back to inexactAllowWhileIdle so local
+        // 9:00 PM reminders still fire reliably.
+        try {
+          await _notificationsPlugin.zonedSchedule(
+            id: dailyReminderNotificationId,
+            title: reminderMsg.title,
+            body: reminderMsg.body,
+            scheduledDate: scheduledTzDate,
+            notificationDetails: notificationDetails,
+            androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+          );
+        } catch (inexactError) {
+          Services.logger.warning(
+            'Failed to zonedSchedule notification',
+            category: 'notification',
+            error: inexactError,
+          );
+        }
+      }
     } catch (e) {
       Services.logger.warning(
         'Failed to zonedSchedule notification',
@@ -416,12 +440,31 @@ class LocalNotificationService implements NotificationService {
     );
   }
 
+  EncryptedPushNotificationHandler? _foregroundEncryptedPushHandler;
+
+  EncryptedPushNotificationHandler? _getForegroundEncryptedPushHandler() {
+    if (_foregroundEncryptedPushHandler != null) {
+      return _foregroundEncryptedPushHandler;
+    }
+    if (Firebase.apps.isEmpty) return null;
+    _foregroundEncryptedPushHandler =
+        EncryptedPushNotificationHandler.forFirebase(
+          auth: FirebaseAuth.instance,
+          firestore: FirebaseFirestore.instance,
+          keyStore: Services.keyStore,
+          notifications: this,
+        );
+    return _foregroundEncryptedPushHandler;
+  }
+
   @override
   Future<void> setupFcmPushNotifications({
     @visibleForTesting Stream<String>? tokenRefreshStream,
     @visibleForTesting Stream<RemoteMessage>? onMessageStream,
     @visibleForTesting Future<String?> Function()? getToken,
     @visibleForTesting Future<void> Function()? requestPermission,
+    @visibleForTesting
+    Future<bool> Function(Map<String, dynamic> data)? onEncryptedChartUpdate,
   }) async {
     if (kIsWeb) return;
     if (_fcmConfigured || _isConfiguringFcm) return;
@@ -431,7 +474,8 @@ class LocalNotificationService implements NotificationService {
         tokenRefreshStream != null ||
         onMessageStream != null ||
         getToken != null ||
-        requestPermission != null;
+        requestPermission != null ||
+        onEncryptedChartUpdate != null;
     if (!isCustomSetup && Firebase.apps.isEmpty) {
       _isConfiguringFcm = false;
       return;
@@ -491,6 +535,25 @@ class LocalNotificationService implements NotificationService {
         _onMessageSubscription = effectiveOnMessageStream.listen(
           (RemoteMessage message) async {
             final notification = message.notification;
+            if (notification == null &&
+                message.data['type'] ==
+                    EncryptedPushNotificationHandler.messageType) {
+              try {
+                if (onEncryptedChartUpdate != null) {
+                  await onEncryptedChartUpdate(message.data);
+                } else {
+                  await _getForegroundEncryptedPushHandler()
+                      ?.handleEncryptedChartUpdate(message.data);
+                }
+              } catch (error) {
+                Services.logger.warning(
+                  'Encrypted foreground push handling failed',
+                  category: 'notification',
+                  error: error,
+                );
+              }
+              return;
+            }
             if (notification != null) {
               await showNotification(
                 id: computeFcmNotificationId(message.hashCode),

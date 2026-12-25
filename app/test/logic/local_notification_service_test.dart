@@ -1264,5 +1264,46 @@ void main() {
         await service.resetFcmForTesting();
       },
     );
+
+    test(
+      'setupFcmPushNotifications routes data-only encrypted_chart_update foreground messages to onEncryptedChartUpdate without blank alerts',
+      () async {
+        final inMemoryDb = InMemoryDatabaseService();
+        Services.db = inMemoryDb;
+
+        final messageController = StreamController<RemoteMessage>.broadcast();
+        final capturedPayloads = <Map<String, dynamic>>[];
+
+        await service.setupFcmPushNotifications(
+          onMessageStream: messageController.stream,
+          getToken: () async => 'android_token_1',
+          requestPermission: () async {},
+          onEncryptedChartUpdate: (data) async {
+            capturedPayloads.add(data);
+            return true;
+          },
+        );
+
+        messageController.add(
+          const RemoteMessage(
+            data: {
+              'type': 'encrypted_chart_update',
+              'chartId': 'chart_e2ee_1',
+              'cycleDocId': 'cycle_uuid_99',
+              'eventId': 'evt_fg_1',
+            },
+          ),
+        );
+        await pumpEventQueue();
+
+        expect(capturedPayloads.length, equals(1));
+        expect(capturedPayloads.first['chartId'], equals('chart_e2ee_1'));
+        expect(capturedPayloads.first['cycleDocId'], equals('cycle_uuid_99'));
+        expect(fakePlugin.shownNotifications, isEmpty);
+
+        await service.resetFcmForTesting();
+        await messageController.close();
+      },
+    );
   });
 }

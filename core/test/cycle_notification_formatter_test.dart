@@ -233,5 +233,14 @@ void main() {
       expect(StampType.isFertileStampValue('Green'), isFalse);
       expect(StampType.isFertileStampValue(null), isFalse);
     });
+    test(
+      'encryptedChartUpdatePushMessage returns generic zero-knowledge copy',
+      () {
+        final msg =
+            CycleNotificationFormatter.encryptedChartUpdatePushMessage();
+        expect(msg.title, 'PetalCount');
+        expect(msg.body, 'Your partner updated the chart');
+      },
+    );
   });
 }

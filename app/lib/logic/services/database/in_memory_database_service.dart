@@ -4,6 +4,7 @@ import 'package:core/core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 
+import '../services.dart';
 import 'database_helpers.dart';
 import 'database_service_interface.dart';
 

@@ -89,5 +89,94 @@ void main() {
         expect(invalid, equals({'tok_invalid', 'tok_unregistered'}));
       },
     );
+
+    test(
+      'buildFcmDataOnlyPayload omits notification block and sets high priority for Android silent wakeups',
+      () {
+        final payload = buildFcmDataOnlyPayload(
+          tokens: ['android_tok_1'],
+          data: {
+            'type': 'encrypted_chart_update',
+            'chartId': 'chart_e2ee',
+            'cycleDocId': 'cycle_uuid_1',
+          },
+        );
+        expect(payload.containsKey('notification'), isFalse);
+        expect(payload.containsKey('apns'), isFalse);
+        expect(payload['tokens'], equals(['android_tok_1']));
+        expect(payload['android'], equals({'priority': 'high'}));
+        expect(
+          payload['data'],
+          equals({
+            'type': 'encrypted_chart_update',
+            'chartId': 'chart_e2ee',
+            'cycleDocId': 'cycle_uuid_1',
+          }),
+        );
+      },
+    );
+
+    test(
+      'isEncryptedOrMigratingChart detects encrypted and migrating charts while returning false for legacy plaintext charts',
+      () {
+        expect(isEncryptedOrMigratingChart(null), isFalse);
+        expect(
+          isEncryptedOrMigratingChart({
+            'id': 'legacy_1',
+            'userIds': ['u1'],
+            'emails': ['a@example.com'],
+          }),
+          isFalse,
+        );
+        expect(isEncryptedOrMigratingChart({'encryptionVersion': 1}), isTrue);
+        expect(
+          isEncryptedOrMigratingChart({'encryptionState': 'migrating'}),
+          isTrue,
+        );
+        expect(isEncryptedOrMigratingChart({'keyId': 'k1'}), isTrue);
+        expect(
+          isEncryptedOrMigratingChart({
+            'wrappedKeys': {'u1': {}},
+          }),
+          isTrue,
+        );
+        expect(
+          isEncryptedOrMigratingChart({'metadataCiphertext': {}}),
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'pruneInvalidUserFcmTokens prunes both fcmTokens and androidFcmTokens when present',
+      () async {
+        final mockDb = MockFirestoreDatabase();
+        final userRef = mockDb.collection('users').doc('user_mixed');
+        userRef.docData = {
+          'fcmTokens': ['android_bad', 'ios_ok', 'ios_bad'],
+          'androidFcmTokens': ['android_bad', 'android_ok'],
+        };
+
+        await pruneInvalidUserFcmTokens(
+          mockDb,
+          {
+            'user_mixed': ['android_bad', 'ios_ok', 'ios_bad'],
+          },
+          {'android_bad', 'ios_bad'},
+          androidTokensByUserId: {
+            'user_mixed': ['android_bad', 'android_ok'],
+          },
+        );
+
+        expect(userRef.updateCalls.length, equals(1));
+        expect(
+          userRef.updateCalls.first,
+          equals({
+            'fcmTokens': FieldValue.arrayRemove(['android_bad', 'ios_bad']),
+            'androidFcmTokens': FieldValue.arrayRemove(['android_bad']),
+          }),
+        );
+      },
+    );
   });
 }

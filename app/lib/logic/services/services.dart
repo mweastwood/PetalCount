@@ -242,6 +242,9 @@ class Services {
         (db as FirebaseDatabaseService).clearEncryptionCaches();
       }
       await clearCloudKeysTracked();
+      try {
+        await notifications.cancelDailyReminder();
+      } catch (_) {}
     } catch (e, st) {
       logger.error(
         'Failed to clear cached cloud keys during sign-out',

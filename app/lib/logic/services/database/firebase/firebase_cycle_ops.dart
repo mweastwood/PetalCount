@@ -918,6 +918,10 @@ mixin _FirebaseCycleOps on _FirebaseDatabaseServiceBase, _FirebaseCryptoOps {
             cycle: result.updatedCycle,
             crypto: writeCrypto,
           );
+          if (writeCrypto.isEncrypted) {
+            payload['lastUpdatedByUid'] = user.uid;
+            payload['updateEventId'] = PetalCrypto.generateOpaqueDocId();
+          }
           transaction.set(cycleRef, payload);
           return result;
         });
@@ -958,6 +962,17 @@ mixin _FirebaseCycleOps on _FirebaseDatabaseServiceBase, _FirebaseCryptoOps {
             userRole: context.userRole,
             preferences: context.preferences,
           );
+
+          final now = DateTime.now();
+          if (date.dateKey == now.dateKey) {
+            await Services.notifications.syncReminderSchedule(
+              chartId: chartId,
+              reminderEnabled: context.preferences.dailyLoggingReminder,
+              isTodayLogged: true,
+              now: now,
+              role: context.userRole,
+            );
+          }
         } catch (notificationError) {
           Services.logger.warning(
             'Notification dispatch error',

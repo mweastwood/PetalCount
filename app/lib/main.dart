@@ -1,5 +1,8 @@
 import 'dart:async';
 
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:dynamic_color/dynamic_color.dart';
 
@@ -15,6 +18,11 @@ import 'widgets/app_lock_gate.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   AppRouteManager.capturePendingPairingFromUri();
+  if (!kIsWeb && Firebase.apps.isNotEmpty) {
+    FirebaseMessaging.onBackgroundMessage(
+      petalCountFirebaseMessagingBackgroundHandler,
+    );
+  }
   await Services.init();
   mainCommon();
 }

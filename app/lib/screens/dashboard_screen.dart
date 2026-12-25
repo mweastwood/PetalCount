@@ -112,12 +112,15 @@ class _DashboardScreenState extends State<DashboardScreen>
           (await _getNotificationPreferencesStream(
             chartId,
           ).first).dailyLoggingReminder;
+      final roleStr = await Services.db.streamUserRole().first;
+      final role = UserRole.fromString(roleStr);
 
       await Services.notifications.syncReminderSchedule(
         chartId: chartId,
         reminderEnabled: enabled,
         isTodayLogged: isTodayLogged,
         now: widget.todayOverride,
+        role: role,
       );
     } catch (e) {
       Services.logger.warning(

@@ -135,14 +135,33 @@ mixin _FirebaseAuthUserOps on _FirebaseDatabaseServiceBase {
     );
   }
 
+  static String _detectCurrentPushPlatform() {
+    if (kIsWeb) return 'web';
+    return switch (defaultTargetPlatform) {
+      TargetPlatform.android => 'android',
+      TargetPlatform.iOS => 'ios',
+      TargetPlatform.macOS => 'macos',
+      _ => 'other',
+    };
+  }
+
   @override
-  Future<void> saveFcmToken(String token) async {
+  Future<void> saveFcmToken(String token, {String? platform}) async {
     final user = currentUser;
     if (user == null || token.isEmpty) return;
+    final effectivePlatform = (platform ?? _detectCurrentPushPlatform())
+        .trim()
+        .toLowerCase();
+    final updates = <String, dynamic>{
+      'fcmTokens': FieldValue.arrayUnion([token]),
+      if (effectivePlatform == 'android')
+        'androidFcmTokens': FieldValue.arrayUnion([token]),
+    };
     try {
-      await _db.collection('users').doc(user.uid).set({
-        'fcmTokens': FieldValue.arrayUnion([token]),
-      }, SetOptions(merge: true));
+      await _db
+          .collection('users')
+          .doc(user.uid)
+          .set(updates, SetOptions(merge: true));
     } catch (e) {
       Services.logger.error(
         'Error saving FCM token',
@@ -159,6 +178,7 @@ mixin _FirebaseAuthUserOps on _FirebaseDatabaseServiceBase {
     try {
       await _db.collection('users').doc(user.uid).update({
         'fcmTokens': FieldValue.arrayRemove([token]),
+        'androidFcmTokens': FieldValue.arrayRemove([token]),
       });
     } catch (e) {
       Services.logger.error(

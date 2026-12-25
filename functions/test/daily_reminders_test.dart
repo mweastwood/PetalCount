@@ -962,5 +962,83 @@ void main() {
         expect(result.tokensNotified, equals(1));
       },
     );
+
+    test(
+      'skips encrypted (encryptionVersion >= 1) and migrating charts while still processing legacy plaintext charts',
+      () async {
+        final now9PMPacific = DateTime.utc(2026, 8, 21, 4, 0, 0);
+        final mockDb = MockFirestoreDatabase();
+
+        mockDb.collection('charts').doc('chart_e2ee').docData = {
+          'id': 'chart_e2ee',
+          'userIds': ['user_e2ee'],
+          'encryptionVersion': 1,
+          'encryptionState': 'active',
+          'keyId': 'key_1',
+          'reminderEnabled': true,
+          'timezone': 'America/Los_Angeles',
+        };
+        mockDb.collection('charts').doc('chart_migrating').docData = {
+          'id': 'chart_migrating',
+          'userIds': ['user_migrating'],
+          'encryptionState': 'migrating',
+          'reminderEnabled': true,
+          'timezone': 'America/Los_Angeles',
+        };
+        mockDb.collection('charts').doc('chart_legacy').docData = {
+          'id': 'chart_legacy',
+          'userIds': ['user_legacy'],
+          'reminderEnabled': true,
+          'timezone': 'America/Los_Angeles',
+        };
+        mockDb
+            .collection('charts/chart_legacy/cycles')
+            .doc('2026-08-01')
+            .docData = {
+          'dailyEntries': <String, dynamic>{},
+        };
+
+        mockDb.collection('users').doc('user_e2ee').docData = {
+          'uid': 'user_e2ee',
+          'fcmTokens': ['tok_e2ee'],
+        };
+        mockDb.collection('users').doc('user_migrating').docData = {
+          'uid': 'user_migrating',
+          'fcmTokens': ['tok_migrating'],
+        };
+        mockDb.collection('users').doc('user_legacy').docData = {
+          'uid': 'user_legacy',
+          'fcmTokens': ['tok_legacy'],
+        };
+
+        final mockMessaging = MockMessagingService();
+        final result = await processDailyReminders(
+          mockDb,
+          mockMessaging,
+          now: now9PMPacific,
+        );
+
+        expect(result.chartsChecked, equals(1));
+        expect(result.remindersSent, equals(1));
+        expect(result.tokensNotified, equals(1));
+        expect(mockMessaging.sentMessages.length, equals(1));
+        expect(
+          mockMessaging.sentMessages.first['tokens'],
+          equals(['tok_legacy']),
+        );
+
+        // Even with forceChartId, encrypted charts MUST NOT dispatch server reminders.
+        final forcedResult = await processDailyReminders(
+          mockDb,
+          mockMessaging,
+          now: now9PMPacific,
+          forceChartId: 'chart_e2ee',
+        );
+        expect(forcedResult.chartsChecked, equals(0));
+        expect(forcedResult.remindersSent, equals(0));
+        expect(forcedResult.tokensNotified, equals(0));
+        expect(mockMessaging.sentMessages.length, equals(1));
+      },
+    );
   });
 }

@@ -269,6 +269,17 @@ mixin _InMemoryCycleOps on _InMemoryDatabaseServiceBase {
       userRole: userRole,
       preferences: preferences,
     );
+
+    final now = DateTime.now();
+    if (date.dateKey == now.dateKey) {
+      await Services.notifications.syncReminderSchedule(
+        chartId: chartId,
+        reminderEnabled: preferences.dailyLoggingReminder,
+        isTodayLogged: true,
+        now: now,
+        role: userRole,
+      );
+    }
   }
 
   @override
