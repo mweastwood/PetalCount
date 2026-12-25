@@ -3,10 +3,14 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/widgets.dart';
 import 'database_service.dart';
 import 'notification/notification_service.dart';
+import 'security/app_lock_service.dart';
+import 'security/key_store_service.dart';
 
 class Services {
   static DatabaseService db = InMemoryDatabaseService();
   static NotificationService notifications = InMemoryNotificationService();
+  static KeyStoreService keyStore = InMemoryKeyStoreService();
+  static AppLockService appLock = const UnsupportedAppLockService();
   static final AppLogger logger = AppLogger(
     logPrinter: (message) => debugPrint(message),
   );
@@ -15,8 +19,39 @@ class Services {
   static Future<void> init({
     DatabaseService? dbService,
     NotificationService? notificationService,
+    KeyStoreService? keyStoreService,
+    AppLockService? appLockService,
   }) async {
     WidgetsFlutterBinding.ensureInitialized();
+    try {
+      if (keyStoreService != null) {
+        keyStore = keyStoreService;
+      } else if (Firebase.apps.isNotEmpty) {
+        keyStore = SecureKeyStoreService(logger: logger);
+      } else {
+        keyStore = InMemoryKeyStoreService();
+      }
+      // Pre-warm App Lock preference so AppLockGate knows synchronously before
+      // the first frame whether to show the lock screen on cold start.
+      await keyStore.isAppLockEnabled();
+    } catch (e, st) {
+      keyStore = InMemoryKeyStoreService();
+      logger.error(
+        'Exception initializing KeyStoreService, falling back to InMemoryKeyStoreService',
+        category: 'security',
+        error: e,
+        stackTrace: st,
+      );
+    }
+
+    if (appLockService != null) {
+      appLock = appLockService;
+    } else if (Firebase.apps.isNotEmpty) {
+      appLock = LocalAuthAppLockService(logger: logger);
+    } else {
+      appLock = const UnsupportedAppLockService();
+    }
+
     try {
       if (dbService != null) {
         db = dbService;

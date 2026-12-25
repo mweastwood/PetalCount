@@ -5,6 +5,7 @@ import 'logic/logic.dart';
 import 'screens/login_screen.dart';
 import 'screens/chart_selection_screen.dart';
 import 'screens/dashboard_screen.dart';
+import 'widgets/app_lock_gate.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -50,6 +51,10 @@ class PetalCountApp extends StatelessWidget {
           theme: ThemeData(colorScheme: lightScheme, useMaterial3: true),
           darkTheme: ThemeData(colorScheme: darkScheme, useMaterial3: true),
           home: AuthGate(todayOverride: todayOverride),
+          builder: (context, child) {
+            if (child == null) return const SizedBox.shrink();
+            return AppLockGate(child: child);
+          },
           debugShowCheckedModeBanner: false,
         );
       },
