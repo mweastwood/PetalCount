@@ -163,9 +163,22 @@ class SecureKeyStoreService implements KeyStoreService {
       StreamController<bool>.broadcast();
   bool? _cachedAppLockEnabled;
   int _appLockWriteGeneration = 0;
+  Future<void> _cloudIndexQueue = Future<void>.value();
 
   SecureKeyStoreService({FlutterSecureStorage? storage, this.logger})
     : _storage = storage ?? _defaultStorage;
+
+  Future<T> _withCloudIndexLock<T>(Future<T> Function() action) {
+    final completer = Completer<T>();
+    _cloudIndexQueue = _cloudIndexQueue.then((_) async {
+      try {
+        completer.complete(await action());
+      } catch (e, st) {
+        completer.completeError(e, st);
+      }
+    });
+    return completer.future;
+  }
 
   @override
   bool? get cachedAppLockEnabled => _cachedAppLockEnabled;
@@ -317,16 +330,19 @@ class SecureKeyStoreService implements KeyStoreService {
   }
 
   @override
-  Future<void> clearCloudKeys() async {
-    // Delete tracked cloud keys via the dedicated non-secret index so
-    // `local_db_key` is never decrypted into Dart heap memory on sign-out.
-    final tracked = await _readCloudKeyIndex();
-    for (final key in tracked) {
-      if (key.startsWith(_umkPrefix) || key.startsWith(_chartKeyPrefix)) {
-        await _storage.delete(key: key);
+  Future<void> clearCloudKeys() {
+    // Serialize index operations and delete tracked cloud keys via the
+    // dedicated non-secret index so `local_db_key` is never decrypted into
+    // Dart heap memory on sign-out.
+    return _withCloudIndexLock(() async {
+      final tracked = await _readCloudKeyIndex();
+      for (final key in tracked) {
+        if (key.startsWith(_umkPrefix) || key.startsWith(_chartKeyPrefix)) {
+          await _storage.delete(key: key);
+        }
       }
-    }
-    await _storage.delete(key: _cloudKeyIndexName);
+      await _storage.delete(key: _cloudKeyIndexName);
+    });
   }
 
   @override
@@ -378,28 +394,32 @@ class SecureKeyStoreService implements KeyStoreService {
     }
   }
 
-  Future<void> _trackCloudKey(String storageKey) async {
-    final index = await _readCloudKeyIndex();
-    if (index.add(storageKey)) {
-      await _storage.write(
-        key: _cloudKeyIndexName,
-        value: jsonEncode(index.toList()),
-      );
-    }
-  }
-
-  Future<void> _untrackCloudKey(String storageKey) async {
-    final index = await _readCloudKeyIndex();
-    if (index.remove(storageKey)) {
-      if (index.isEmpty) {
-        await _storage.delete(key: _cloudKeyIndexName);
-      } else {
+  Future<void> _trackCloudKey(String storageKey) {
+    return _withCloudIndexLock(() async {
+      final index = await _readCloudKeyIndex();
+      if (index.add(storageKey)) {
         await _storage.write(
           key: _cloudKeyIndexName,
           value: jsonEncode(index.toList()),
         );
       }
-    }
+    });
+  }
+
+  Future<void> _untrackCloudKey(String storageKey) {
+    return _withCloudIndexLock(() async {
+      final index = await _readCloudKeyIndex();
+      if (index.remove(storageKey)) {
+        if (index.isEmpty) {
+          await _storage.delete(key: _cloudKeyIndexName);
+        } else {
+          await _storage.write(
+            key: _cloudKeyIndexName,
+            value: jsonEncode(index.toList()),
+          );
+        }
+      }
+    });
   }
 
   Future<SecretKey?> _readSecretKey(String storageKey) async {

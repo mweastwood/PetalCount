@@ -127,13 +127,10 @@ void main() {
       () async {
         final logger = AppLogger(maxCapacity: 20);
 
-        // Genuine unavailability
+        // Genuine unavailability (noCredentialsSet / MissingPluginException)
         for (final error in <Object>[
           const LocalAuthException(
             code: LocalAuthExceptionCode.noCredentialsSet,
-          ),
-          const LocalAuthException(
-            code: LocalAuthExceptionCode.noBiometricsEnrolled,
           ),
           MissingPluginException(),
         ]) {
@@ -148,8 +145,11 @@ void main() {
           );
         }
 
-        // Transient errors must report AppLockAvailability.error (fail closed)
+        // Transient or biometric-only errors must report AppLockAvailability.error (fail closed)
         for (final error in <Object>[
+          const LocalAuthException(
+            code: LocalAuthExceptionCode.noBiometricsEnrolled,
+          ),
           const LocalAuthException(
             code: LocalAuthExceptionCode.temporaryLockout,
           ),

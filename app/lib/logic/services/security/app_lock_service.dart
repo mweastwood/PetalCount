@@ -92,9 +92,7 @@ class LocalAuthAppLockService implements AppLockService {
         category: 'security',
         metadata: {'code': e.code.name},
       );
-      if (e.code == LocalAuthExceptionCode.noCredentialsSet ||
-          e.code == LocalAuthExceptionCode.noBiometricsEnrolled ||
-          e.code == LocalAuthExceptionCode.noBiometricHardware) {
+      if (e.code == LocalAuthExceptionCode.noCredentialsSet) {
         return AppLockAvailability.unavailable;
       }
       return AppLockAvailability.error;

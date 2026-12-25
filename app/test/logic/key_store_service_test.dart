@@ -298,13 +298,21 @@ void main() {
         addTearDown(store.dispose);
 
         final umk = await PetalCrypto.generateRandomKey();
+        final chartKey1 = await PetalCrypto.generateRandomKey();
+        final chartKey2 = await PetalCrypto.generateRandomKey();
         final localKey = await PetalCrypto.generateRandomKey();
-        await store.saveUserMasterKey(userId: 'u1', key: umk);
+        await Future.wait([
+          store.saveUserMasterKey(userId: 'u1', key: umk),
+          store.saveChartKey(chartId: 'c1', keyId: 'k1', key: chartKey1),
+          store.saveChartKey(chartId: 'c2', keyId: 'k2', key: chartKey2),
+        ]);
         await store.saveLocalDatabaseKey(localKey);
 
         await store.clearCloudKeys();
         expect(tracking.readAllCalled, isFalse);
         expect(await store.readUserMasterKey('u1'), isNull);
+        expect(await store.readChartKey('c1'), isNull);
+        expect(await store.readChartKey('c2'), isNull);
         expect(await store.readLocalDatabaseKey(), isNotNull);
 
         tracking.readError = UnsupportedError('Insecure web context');

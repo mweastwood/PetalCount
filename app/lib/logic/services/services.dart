@@ -23,13 +23,19 @@ class Services {
     KeyStoreService? keyStoreService,
     AppLockService? appLockService,
   }) async {
-    WidgetsFlutterBinding.ensureInitialized();
+    final binding = WidgetsFlutterBinding.ensureInitialized();
+    final isRealAppBinding = binding is WidgetsFlutterBinding;
+
     try {
-      keyStore = keyStoreService ?? SecureKeyStoreService(logger: logger);
+      if (keyStoreService != null) {
+        keyStore = keyStoreService;
+      } else if (isRealAppBinding) {
+        keyStore = SecureKeyStoreService(logger: logger);
+      } else {
+        keyStore = InMemoryKeyStoreService();
+      }
       // Pre-warm App Lock preference so AppLockGate knows synchronously before
-      // the first frame whether to show the lock screen on cold start. Also
-      // probes platform secure storage so headless tests and non-HTTPS web
-      // contexts fall back cleanly to InMemoryKeyStoreService.
+      // the first frame whether to show the lock screen on cold start.
       await keyStore.isAppLockEnabled();
     } on MissingPluginException {
       keyStore = InMemoryKeyStoreService();
@@ -37,10 +43,20 @@ class Services {
         'Secure storage plugin unavailable; using InMemoryKeyStoreService.',
         category: 'security',
       );
-    } catch (e, st) {
+    } on UnsupportedError catch (e, st) {
+      // e.g. WebCrypto unavailable in a non-HTTPS browser context.
       keyStore = InMemoryKeyStoreService();
+      logger.warning(
+        'Secure storage unsupported in current environment; using InMemoryKeyStoreService',
+        category: 'security',
+        error: e,
+        stackTrace: st,
+      );
+    } catch (e, st) {
+      // Preserve SecureKeyStoreService with uncached App Lock state on
+      // transient storage errors so AppLockGate fails closed and retries.
       logger.error(
-        'Exception initializing KeyStoreService, falling back to InMemoryKeyStoreService',
+        'Transient error pre-warming KeyStoreService; retaining service in fail-closed state',
         category: 'security',
         error: e,
         stackTrace: st,
@@ -48,7 +64,13 @@ class Services {
     }
 
     try {
-      appLock = appLockService ?? LocalAuthAppLockService(logger: logger);
+      if (appLockService != null) {
+        appLock = appLockService;
+      } else if (isRealAppBinding) {
+        appLock = LocalAuthAppLockService(logger: logger);
+      } else {
+        appLock = const UnsupportedAppLockService();
+      }
     } catch (e, st) {
       appLock = const UnsupportedAppLockService();
       logger.error(
