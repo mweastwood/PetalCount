@@ -23,6 +23,20 @@ class LocalNotificationService implements NotificationService {
   static const int kindnessSupportNotificationId = 903;
   static const int breastSelfExamNotificationId = 904;
 
+  /// Number of consecutive days of one-shot 9:00 PM local reminders scheduled
+  /// ahead on each sync so E2EE users keep receiving daily reminders even if
+  /// they miss a day without opening the app.
+  static const int dailyReminderWindowDays = 14;
+  static const int _dailyReminderExtraSlotStartId = 910;
+
+  /// Returns the notification ID for day [dayOffset] (0-indexed) in the
+  /// rolling daily reminder window (`900`, `910..922`), avoiding collisions
+  /// with alert IDs (`901..904`) and the FCM band (`>= 10000`).
+  static int dailyReminderNotificationIdForDay(int dayOffset) {
+    if (dayOffset == 0) return dailyReminderNotificationId;
+    return _dailyReminderExtraSlotStartId + (dayOffset - 1);
+  }
+
   static const String notificationChannelId = 'daily_logging_reminders';
   static const String notificationChannelName = 'Daily Logging Reminders';
   static const String notificationChannelDescription =
@@ -40,6 +54,7 @@ class LocalNotificationService implements NotificationService {
   final Set<String> _sentNotificationKeys = {};
   bool _fcmConfigured = false;
   bool _isConfiguringFcm = false;
+  String? _configuredForUid;
   StreamSubscription<String>? _tokenRefreshSubscription;
   StreamSubscription<RemoteMessage>? _onMessageSubscription;
 
@@ -59,14 +74,21 @@ class LocalNotificationService implements NotificationService {
     return fcmNotificationIdOffset + (positiveHash % fcmNotificationIdRange);
   }
 
-  @visibleForTesting
-  Future<void> resetFcmForTesting() async {
+  @override
+  Future<void> teardownFcmPushNotifications() async {
     await _tokenRefreshSubscription?.cancel();
     _tokenRefreshSubscription = null;
     await _onMessageSubscription?.cancel();
     _onMessageSubscription = null;
     _fcmConfigured = false;
     _isConfiguringFcm = false;
+    _configuredForUid = null;
+    _foregroundEncryptedPushHandler = null;
+  }
+
+  @visibleForTesting
+  Future<void> resetFcmForTesting() async {
+    await teardownFcmPushNotifications();
   }
 
   @override
@@ -201,16 +223,10 @@ class LocalNotificationService implements NotificationService {
     if (kIsWeb) return;
 
     try {
+      // Clear any previously scheduled slots first so stale dates never linger.
+      await _cancelAllDailyReminderSlots();
+
       final tzLocation = tz.local;
-      final scheduledTzDate = tz.TZDateTime(
-        tzLocation,
-        triggerTime.year,
-        triggerTime.month,
-        triggerTime.day,
-        triggerTime.hour,
-        triggerTime.minute,
-        triggerTime.second,
-      );
       final reminderMsg = CycleNotificationFormatter.dailyLoggingReminder(role);
 
       const androidDetails = AndroidNotificationDetails(
@@ -231,22 +247,46 @@ class LocalNotificationService implements NotificationService {
         macOS: iosDetails,
       );
 
-      try {
-        await _notificationsPlugin.zonedSchedule(
-          id: dailyReminderNotificationId,
-          title: reminderMsg.title,
-          body: reminderMsg.body,
-          scheduledDate: scheduledTzDate,
-          notificationDetails: notificationDetails,
-          androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
+      var useInexactFallback = false;
+      for (
+        var dayOffset = 0;
+        dayOffset < dailyReminderWindowDays;
+        dayOffset++
+      ) {
+        final targetDay = triggerTime.addCalendarDays(dayOffset);
+        final scheduledTzDate = tz.TZDateTime(
+          tzLocation,
+          targetDay.year,
+          targetDay.month,
+          targetDay.day,
+          triggerTime.hour,
+          triggerTime.minute,
+          triggerTime.second,
         );
-      } catch (exactError) {
-        // Android 12+ may disallow exact alarms if the user hasn't granted
-        // SCHEDULE_EXACT_ALARM; fall back to inexactAllowWhileIdle so local
-        // 9:00 PM reminders still fire reliably.
+        final slotId = dailyReminderNotificationIdForDay(dayOffset);
+
+        if (!useInexactFallback) {
+          try {
+            await _notificationsPlugin.zonedSchedule(
+              id: slotId,
+              title: reminderMsg.title,
+              body: reminderMsg.body,
+              scheduledDate: scheduledTzDate,
+              notificationDetails: notificationDetails,
+              androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
+            );
+            continue;
+          } catch (_) {
+            // Android 12+ may disallow exact alarms if the user hasn't granted
+            // SCHEDULE_EXACT_ALARM; switch this and remaining slots to
+            // inexactAllowWhileIdle so local 9:00 PM reminders stay reliable.
+            useInexactFallback = true;
+          }
+        }
+
         try {
           await _notificationsPlugin.zonedSchedule(
-            id: dailyReminderNotificationId,
+            id: slotId,
             title: reminderMsg.title,
             body: reminderMsg.body,
             scheduledDate: scheduledTzDate,
@@ -259,6 +299,7 @@ class LocalNotificationService implements NotificationService {
             category: 'notification',
             error: inexactError,
           );
+          break;
         }
       }
     } catch (e) {
@@ -270,6 +311,25 @@ class LocalNotificationService implements NotificationService {
     }
   }
 
+  Future<void> _cancelAllDailyReminderSlots() async {
+    for (var dayOffset = 0; dayOffset < dailyReminderWindowDays; dayOffset++) {
+      try {
+        await _notificationsPlugin.cancel(
+          id: dailyReminderNotificationIdForDay(dayOffset),
+        );
+      } catch (e) {
+        Services.logger.warning(
+          'Failed to cancel notification',
+          category: 'notification',
+          error: e,
+        );
+        // Stop retrying remaining slots if the underlying platform channel
+        // is unavailable or throwing uniformly.
+        break;
+      }
+    }
+  }
+
   @override
   Future<void> cancelDailyReminder() async {
     _scheduledReminderTime = null;
@@ -277,15 +337,7 @@ class LocalNotificationService implements NotificationService {
 
     if (kIsWeb) return;
 
-    try {
-      await _notificationsPlugin.cancel(id: dailyReminderNotificationId);
-    } catch (e) {
-      Services.logger.warning(
-        'Failed to cancel notification',
-        category: 'notification',
-        error: e,
-      );
-    }
+    await _cancelAllDailyReminderSlots();
   }
 
   @override
@@ -324,6 +376,7 @@ class LocalNotificationService implements NotificationService {
         channelDescription: cycleAlertChannelDescription,
         importance: Importance.high,
         priority: Priority.high,
+        onlyAlertOnce: true,
       );
       const iosDetails = DarwinNotificationDetails(
         presentAlert: true,
@@ -467,7 +520,12 @@ class LocalNotificationService implements NotificationService {
     Future<bool> Function(Map<String, dynamic> data)? onEncryptedChartUpdate,
   }) async {
     if (kIsWeb) return;
-    if (_fcmConfigured || _isConfiguringFcm) return;
+    if (_isConfiguringFcm) return;
+    final currentUid = Services.db.currentUser?.uid;
+    if (_fcmConfigured && _configuredForUid == currentUid) return;
+    if (_fcmConfigured && _configuredForUid != currentUid) {
+      await teardownFcmPushNotifications();
+    }
     _isConfiguringFcm = true;
 
     final isCustomSetup =
@@ -573,12 +631,14 @@ class LocalNotificationService implements NotificationService {
       }
 
       _fcmConfigured = true;
+      _configuredForUid = currentUid;
     } catch (e) {
       await _tokenRefreshSubscription?.cancel();
       _tokenRefreshSubscription = null;
       await _onMessageSubscription?.cancel();
       _onMessageSubscription = null;
       _fcmConfigured = false;
+      _configuredForUid = null;
       Services.logger.warning(
         'setupFcmPushNotifications failed',
         category: 'notification',

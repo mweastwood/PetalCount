@@ -448,6 +448,35 @@ void main() {
         );
       },
     );
+
+    test(
+      'Services.signOut removes FCM token before db.signOut, cancels daily reminders, and tears down FCM state',
+      () async {
+        final db = InMemoryDatabaseService();
+        final notif = InMemoryNotificationService()
+          ..mockFcmToken = 'device_fcm_tok_99';
+        await Services.init(dbService: db, notificationService: notif);
+
+        await db.saveFcmToken('device_fcm_tok_99');
+        await notif.setupFcmPushNotifications();
+        await notif.scheduleDailyReminder(
+          triggerTime: DateTime(2026, 9, 15, 21, 0),
+        );
+
+        expect(db.fcmTokens, contains('device_fcm_tok_99'));
+        expect(notif.isReminderScheduled, isTrue);
+        expect(notif.setupFcmCalled, isTrue);
+
+        await Services.signOut();
+
+        expect(db.fcmTokens, isNot(contains('device_fcm_tok_99')));
+        expect(notif.isReminderScheduled, isFalse);
+        expect(notif.cancelCount, greaterThanOrEqualTo(1));
+        expect(notif.setupFcmCalled, isFalse);
+        expect(notif.teardownFcmCount, equals(1));
+        expect(db.currentUser, isNull);
+      },
+    );
   });
 }
 

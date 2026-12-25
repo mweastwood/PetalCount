@@ -201,10 +201,17 @@ class InMemoryNotificationService implements NotificationService {
 
   String? mockFcmToken = 'mock_fcm_token_123';
   bool setupFcmCalled = false;
+  int teardownFcmCount = 0;
 
   @override
   Future<void> setupFcmPushNotifications() async {
     setupFcmCalled = true;
+  }
+
+  @override
+  Future<void> teardownFcmPushNotifications() async {
+    teardownFcmCount++;
+    setupFcmCalled = false;
   }
 
   @override

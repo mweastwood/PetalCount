@@ -15,7 +15,7 @@ void main() async {
       options: DefaultFirebaseOptions.currentPlatform,
     );
   }
-  if (!kIsWeb) {
+  if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
     FirebaseMessaging.onBackgroundMessage(
       petalCountFirebaseMessagingBackgroundHandler,
     );

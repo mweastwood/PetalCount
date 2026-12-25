@@ -27,12 +27,17 @@ mixin _FirebaseCycleOps on _FirebaseDatabaseServiceBase, _FirebaseCryptoOps {
     required String chartId,
     required Cycle cycle,
     required _ChartCryptoState crypto,
+    Map<String, dynamic>? extraEncryptedMetadata,
   }) async {
     if (!crypto.isEncrypted) {
       return cycle.toMap();
     }
+    final plaintext = <String, dynamic>{
+      ...cycle.toMap(),
+      ...?extraEncryptedMetadata,
+    };
     final envelope = await PetalCrypto.encryptJsonMap(
-      plaintext: cycle.toMap(),
+      plaintext: plaintext,
       key: crypto.chartKey,
       keyId: crypto.keyId,
       aad: _FirebaseCryptoOps._cycleDocAad(chartId, cycle.id),
@@ -913,14 +918,27 @@ mixin _FirebaseCycleOps on _FirebaseDatabaseServiceBase, _FirebaseCryptoOps {
             observation: createdObservation,
           );
 
+          final updateEventId = writeCrypto.isEncrypted
+              ? PetalCrypto.generateOpaqueDocId()
+              : null;
           final payload = await _encodeCycleForStorage(
             chartId: chartId,
             cycle: result.updatedCycle,
             crypto: writeCrypto,
+            extraEncryptedMetadata: updateEventId != null
+                ? {
+                    EncryptedPushNotificationHandler.lastObservationEventField:
+                        {
+                          'eventId': updateEventId,
+                          'dateKey': dateString,
+                          'observationId': createdObservation.id,
+                        },
+                  }
+                : null,
           );
-          if (writeCrypto.isEncrypted) {
+          if (writeCrypto.isEncrypted && updateEventId != null) {
             payload['lastUpdatedByUid'] = user.uid;
-            payload['updateEventId'] = PetalCrypto.generateOpaqueDocId();
+            payload['updateEventId'] = updateEventId;
           }
           transaction.set(cycleRef, payload);
           return result;
@@ -1060,6 +1078,50 @@ mixin _FirebaseCycleOps on _FirebaseDatabaseServiceBase, _FirebaseCryptoOps {
           generation: generation,
           uid: uid,
         );
+
+        final now = DateTime.now();
+        if (uid != null && date.dateKey == now.dateKey) {
+          try {
+            final todayKey = now.dateKey;
+            final cachedCycles = _cachedCyclesByChart[chartId];
+            final isTodayLogged = cachedCycles != null
+                ? cachedCycles.any(
+                    (c) =>
+                        c.dailyEntries[todayKey]?.observations.isNotEmpty ==
+                        true,
+                  )
+                : savedCycle.dailyEntries[todayKey]?.observations.isNotEmpty ==
+                      true;
+            final context = await DatabaseHelpers.resolveNotificationContext(
+              uid: uid,
+              chartId: chartId,
+              cachedRole: _cachedRole,
+              cachedPreferences: _cachedPreferencesByChart[chartId],
+              getUserData: (u) async {
+                final doc = await _db.collection('users').doc(u).get();
+                return doc.data();
+              },
+              getChartData: (cId) async {
+                final doc = await _db.collection('charts').doc(cId).get();
+                return doc.data();
+              },
+            );
+            _cachedPreferencesByChart[chartId] = context.preferencesToCache;
+            await Services.notifications.syncReminderSchedule(
+              chartId: chartId,
+              reminderEnabled: context.preferences.dailyLoggingReminder,
+              isTodayLogged: isTodayLogged,
+              now: now,
+              role: context.userRole,
+            );
+          } catch (notificationError) {
+            Services.logger.warning(
+              'Reminder resync after deleteObservation failed',
+              category: 'notification',
+              error: notificationError,
+            );
+          }
+        }
       }
     });
   }

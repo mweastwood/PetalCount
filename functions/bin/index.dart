@@ -197,11 +197,13 @@ void main() {
       String chartId, [
       dynamic rawPrevCycle,
       dynamic rawCurrCycle,
+      dynamic rawCycleId,
     ]) {
       final db = getFirebaseAdminDb(jsDb);
       final messaging = getFirebaseAdminMessaging(jsMessaging);
       final prevCycle = _parseJsMap(rawPrevCycle);
       final currCycle = _parseJsMap(rawCurrCycle);
+      final cycleIdentifier = rawCycleId is String ? rawCycleId : null;
       return futureToJsPromise(
         processCollaboratorFertilityNotification(
           db,
@@ -209,6 +211,7 @@ void main() {
           chartId,
           prevCycle,
           currCycle,
+          cycleIdentifier: cycleIdentifier,
         ).then((res) => res.toJson()),
       );
     }),

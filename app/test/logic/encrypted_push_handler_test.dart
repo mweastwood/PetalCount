@@ -25,9 +25,13 @@ void main() {
       String? keyIdOverride,
       String? lastUpdatedByUid = wifeUid,
       String? updateEventId = 'evt_1',
+      Map<String, dynamic>? lastObservationEvent,
     }) async {
       final env = await PetalCrypto.encryptJsonMap(
-        plaintext: cycle.toMap(),
+        plaintext: {
+          ...cycle.toMap(),
+          'lastObservationEvent': ?lastObservationEvent,
+        },
         key: keyOverride ?? chartKey,
         keyId: keyIdOverride ?? keyId,
         aad: PetalCrypto.buildDocumentAad(
@@ -492,6 +496,293 @@ void main() {
             LocalNotificationService.fcmNotificationIdOffset,
           ),
         );
+      },
+    );
+
+    test(
+      'suppresses duplicate fertile alert when a dry, pain-only, or intercourse-only observation is logged later the same day',
+      () async {
+        await keyStore.saveChartKey(
+          chartId: chartId,
+          keyId: keyId,
+          key: chartKey,
+        );
+
+        final morningFertile = Observation(
+          id: 'obs_1000_fertile',
+          timestamp: DateTime(2026, 9, 15, 9, 0),
+          sensation: Sensation.wet,
+          stretch: Stretch.stretchy,
+          consistencies: const [Consistency.lubricative],
+          colors: const [MucusColor.clear],
+          bleeding: Bleeding.none,
+          userId: wifeUid,
+          userRole: 'wife',
+        );
+        final afternoonDry = Observation(
+          id: 'obs_2000_dry',
+          timestamp: DateTime(2026, 9, 15, 14, 0),
+          sensation: Sensation.dry,
+          stretch: Stretch.none,
+          consistencies: const [],
+          colors: const [],
+          bleeding: Bleeding.none,
+          userId: wifeUid,
+          userRole: 'wife',
+        );
+        final eveningPainOnly = Observation(
+          id: 'obs_3000_pain',
+          timestamp: DateTime(2026, 9, 15, 17, 0),
+          sensation: Sensation.dry,
+          stretch: Stretch.none,
+          consistencies: const [],
+          colors: const [],
+          bleeding: Bleeding.none,
+          painLevel: 3,
+          painTypes: const ['Cramps'],
+          userId: wifeUid,
+          userRole: 'wife',
+          isVdrsExplicit: false,
+        );
+
+        final cycleAfterDry = Cycle(
+          id: cycleDocId,
+          startDate: DateTime(2026, 9, 1),
+          bipCodes: const ['6C'],
+          dailyEntries: {
+            '2026-09-15': DailyEntry(
+              date: DateTime(2026, 9, 15),
+              resolvedVdrsCode: '10KL',
+              stampType: StampType.whiteBaby,
+              painLevel: 3,
+              painTypes: const ['Cramps'],
+              comments: '',
+              observations: [morningFertile, afternoonDry, eveningPainOnly],
+            ),
+          },
+        );
+
+        final handler = buildHandler();
+
+        // Triggered by afternoon dry obs -> must NOT re-alert on morning fertile!
+        cycles['$chartId/$cycleDocId'] = await encryptCycleDoc(
+          cycleAfterDry,
+          updateEventId: 'evt_dry_later',
+          lastObservationEvent: {
+            'eventId': 'evt_dry_later',
+            'dateKey': '2026-09-15',
+            'observationId': afternoonDry.id,
+          },
+        );
+        expect(
+          await handler.handleEncryptedChartUpdate({
+            'type': 'encrypted_chart_update',
+            'chartId': chartId,
+            'cycleDocId': cycleDocId,
+            'eventId': 'evt_dry_later',
+          }),
+          isFalse,
+        );
+
+        // Triggered by evening pain-only obs -> must NOT alert!
+        cycles['$chartId/$cycleDocId'] = await encryptCycleDoc(
+          cycleAfterDry,
+          updateEventId: 'evt_pain_later',
+          lastObservationEvent: {
+            'eventId': 'evt_pain_later',
+            'dateKey': '2026-09-15',
+            'observationId': eveningPainOnly.id,
+          },
+        );
+        expect(
+          await handler.handleEncryptedChartUpdate({
+            'type': 'encrypted_chart_update',
+            'chartId': chartId,
+            'cycleDocId': cycleDocId,
+            'eventId': 'evt_pain_later',
+          }),
+          isFalse,
+        );
+
+        expect(notifications.dispatchedNotifications, isEmpty);
+      },
+    );
+
+    test(
+      'ignores historical dry backfill on active cycle while today is fertile, and alerts when backfilling yesterday fertile observation',
+      () async {
+        await keyStore.saveChartKey(
+          chartId: chartId,
+          keyId: keyId,
+          key: chartKey,
+        );
+
+        final historicalDry = Observation(
+          id: 'obs_5000_hist',
+          timestamp: DateTime(2026, 9, 10, 12, 0),
+          sensation: Sensation.dry,
+          stretch: Stretch.none,
+          consistencies: const [],
+          colors: const [],
+          bleeding: Bleeding.none,
+          userId: wifeUid,
+          userRole: 'wife',
+        );
+        final yesterdayFertile = Observation(
+          id: 'obs_6000_yest',
+          timestamp: DateTime(2026, 9, 14, 18, 0),
+          sensation: Sensation.wet,
+          stretch: Stretch.stretchy,
+          consistencies: const [Consistency.lubricative],
+          colors: const [MucusColor.clear],
+          bleeding: Bleeding.none,
+          userId: wifeUid,
+          userRole: 'wife',
+        );
+        final todayFertile = Observation(
+          id: 'obs_4000_today',
+          timestamp: DateTime(2026, 9, 15, 9, 0),
+          sensation: Sensation.wet,
+          stretch: Stretch.stretchy,
+          consistencies: const [Consistency.lubricative],
+          colors: const [MucusColor.clear],
+          bleeding: Bleeding.none,
+          userId: wifeUid,
+          userRole: 'wife',
+        );
+
+        final activeCycle = Cycle(
+          id: cycleDocId,
+          startDate: DateTime(2026, 9, 1),
+          bipCodes: const ['6C'],
+          dailyEntries: {
+            '2026-09-10': DailyEntry(
+              date: DateTime(2026, 9, 10),
+              resolvedVdrsCode: '0',
+              stampType: StampType.green,
+              painLevel: 0,
+              painTypes: const [],
+              comments: '',
+              observations: [historicalDry],
+            ),
+            '2026-09-14': DailyEntry(
+              date: DateTime(2026, 9, 14),
+              resolvedVdrsCode: '10KL',
+              stampType: StampType.whiteBaby,
+              painLevel: 0,
+              painTypes: const [],
+              comments: '',
+              observations: [yesterdayFertile],
+            ),
+            '2026-09-15': DailyEntry(
+              date: DateTime(2026, 9, 15),
+              resolvedVdrsCode: '10KL',
+              stampType: StampType.whiteBaby,
+              painLevel: 0,
+              painTypes: const [],
+              comments: '',
+              observations: [todayFertile],
+            ),
+          },
+        );
+
+        final handler = buildHandler();
+
+        // 1. Backfilling Sept 10 dry obs while Sept 15 is fertile -> silent!
+        cycles['$chartId/$cycleDocId'] = await encryptCycleDoc(
+          activeCycle,
+          updateEventId: 'evt_backfill_hist',
+          lastObservationEvent: {
+            'eventId': 'evt_backfill_hist',
+            'dateKey': '2026-09-10',
+            'observationId': historicalDry.id,
+          },
+        );
+        expect(
+          await handler.handleEncryptedChartUpdate({
+            'type': 'encrypted_chart_update',
+            'chartId': chartId,
+            'cycleDocId': cycleDocId,
+            'eventId': 'evt_backfill_hist',
+          }),
+          isFalse,
+        );
+        expect(notifications.dispatchedNotifications, isEmpty);
+
+        // 2. Backfilling yesterday's (Sept 14) fertile obs even when today (Sept 15) exists -> alerts!
+        cycles['$chartId/$cycleDocId'] = await encryptCycleDoc(
+          activeCycle,
+          updateEventId: 'evt_backfill_yest',
+          lastObservationEvent: {
+            'eventId': 'evt_backfill_yest',
+            'dateKey': '2026-09-14',
+            'observationId': yesterdayFertile.id,
+          },
+        );
+        expect(
+          await handler.handleEncryptedChartUpdate({
+            'type': 'encrypted_chart_update',
+            'chartId': chartId,
+            'cycleDocId': cycleDocId,
+            'eventId': 'evt_backfill_yest',
+          }),
+          isTrue,
+        );
+        expect(notifications.dispatchedNotifications.length, equals(1));
+      },
+    );
+
+    test(
+      'fails closed and evicts cached ChartKey when wrappedKeys[uid] has been revoked',
+      () async {
+        await keyStore.saveChartKey(
+          chartId: chartId,
+          keyId: keyId,
+          key: chartKey,
+        );
+        // Revoke husband's wrapped key even though chartKey is still cached locally.
+        charts[chartId]!['wrappedKeys'] = <String, dynamic>{};
+
+        final fertileCycle = Cycle(
+          id: cycleDocId,
+          startDate: DateTime(2026, 9, 1),
+          bipCodes: const ['6C'],
+          dailyEntries: {
+            '2026-09-15': DailyEntry(
+              date: DateTime(2026, 9, 15),
+              resolvedVdrsCode: '10K',
+              stampType: StampType.whiteBaby,
+              painLevel: 0,
+              painTypes: const [],
+              comments: '',
+              observations: [
+                Observation(
+                  id: 'obs_revoked',
+                  timestamp: DateTime(2026, 9, 15, 17, 0),
+                  sensation: Sensation.wet,
+                  stretch: Stretch.stretchy,
+                  consistencies: const [Consistency.lubricative],
+                  colors: const [MucusColor.clear],
+                  bleeding: Bleeding.none,
+                  userId: wifeUid,
+                  userRole: 'wife',
+                ),
+              ],
+            ),
+          },
+        );
+        cycles['$chartId/$cycleDocId'] = await encryptCycleDoc(fertileCycle);
+
+        final dispatched = await buildHandler().handleEncryptedChartUpdate({
+          'type': 'encrypted_chart_update',
+          'chartId': chartId,
+          'cycleDocId': cycleDocId,
+          'eventId': 'evt_revoked',
+        });
+
+        expect(dispatched, isFalse);
+        expect(notifications.dispatchedNotifications, isEmpty);
+        expect(await keyStore.readChartKey(chartId), isNull);
       },
     );
   });

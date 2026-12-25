@@ -8,6 +8,7 @@ import 'package:google_sign_in/google_sign_in.dart';
 
 import '../../app_config.dart';
 import '../../app_route_manager.dart';
+import '../notification/encrypted_push_handler.dart';
 import '../security/key_manager_service.dart';
 import '../security/key_store_service.dart';
 import '../services.dart';

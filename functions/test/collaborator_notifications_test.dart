@@ -484,6 +484,35 @@ void main() {
         );
         expect(res.notificationsDispatched, equals(0));
         expect(mockMessaging.sentMessages, isEmpty);
+
+        // 5. Missing, blank, or non-member lastUpdatedByUid -> fails closed (0 notifications)
+        // so solo or shared authors are never notified of their own writes.
+        mockDb
+            .collection('charts')
+            .doc('chart_e2ee')
+            .docData!['notificationPreferences'] = {
+          'fertilePatternAlerts': true,
+          'partnerSupportReminders': true,
+        };
+        for (final badAuthor in [null, '', '   ', 'outsider_uid']) {
+          res = await processCollaboratorFertilityNotification(
+            mockDb,
+            mockMessaging,
+            'chart_e2ee',
+            null,
+            {
+              'encryptionVersion': 1,
+              'keyId': 'k1',
+              'nonce': 'n1',
+              'ciphertext': 'c1',
+              if (badAuthor != null) 'lastUpdatedByUid': badAuthor,
+              'updateEventId': 'evt_bad_author_${badAuthor ?? 'null'}',
+            },
+            cycleIdentifier: 'cycle_uuid_1',
+          );
+          expect(res.notificationsDispatched, equals(0));
+        }
+        expect(mockMessaging.sentMessages, isEmpty);
       },
     );
   });

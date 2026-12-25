@@ -18,7 +18,9 @@ import 'widgets/app_lock_gate.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   AppRouteManager.capturePendingPairingFromUri();
-  if (!kIsWeb && Firebase.apps.isNotEmpty) {
+  if (!kIsWeb &&
+      defaultTargetPlatform == TargetPlatform.android &&
+      Firebase.apps.isNotEmpty) {
     FirebaseMessaging.onBackgroundMessage(
       petalCountFirebaseMessagingBackgroundHandler,
     );
@@ -133,6 +135,10 @@ class _AuthGateState extends State<AuthGate> {
       });
     }
     unawaited(Services.clearCloudKeysTracked());
+    unawaited(Services.notifications.cancelDailyReminder().catchError((_) {}));
+    unawaited(
+      Services.notifications.teardownFcmPushNotifications().catchError((_) {}),
+    );
   }
 
   void _scheduleKeySync(String uid, {bool clearPreviousCloudKeys = false}) {

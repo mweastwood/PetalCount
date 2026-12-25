@@ -31,6 +31,11 @@ class _DashboardScreenState extends State<DashboardScreen>
   bool _isSpeedDialOpen = false;
   String? _notificationPreferencesChartId;
   Stream<NotificationPreferences>? _notificationPreferencesStream;
+  String? _userRoleStreamUid;
+  Stream<String?>? _userRoleStream;
+  StreamSubscription<String?>? _userRoleSubscription;
+  UserRole? _cachedUserRole;
+  int _reminderSyncGeneration = 0;
 
   Stream<NotificationPreferences> _getNotificationPreferencesStream(
     String chartId,
@@ -44,11 +49,40 @@ class _DashboardScreenState extends State<DashboardScreen>
     return _notificationPreferencesStream!;
   }
 
+  Stream<String?> _getUserRoleStream() {
+    final uid = Services.db.currentUser?.uid;
+    if (_userRoleStream == null || _userRoleStreamUid != uid) {
+      _userRoleStreamUid = uid;
+      _cachedUserRole = null;
+      _userRoleSubscription?.cancel();
+      _userRoleStream = Services.db.streamUserRole();
+      _userRoleSubscription = _userRoleStream!.listen((roleStr) {
+        if (!mounted) return;
+        _cachedUserRole = UserRole.fromString(roleStr);
+      }, onError: (_) {});
+    }
+    return _userRoleStream!;
+  }
+
+  Future<UserRole> _resolveUserRole() async {
+    final uid = Services.db.currentUser?.uid;
+    if (_cachedUserRole != null && _userRoleStreamUid == uid) {
+      return _cachedUserRole!;
+    }
+    final roleStr = await _getUserRoleStream().first;
+    final resolved = UserRole.fromString(roleStr);
+    if (_userRoleStreamUid == Services.db.currentUser?.uid) {
+      _cachedUserRole = resolved;
+    }
+    return resolved;
+  }
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     Services.notifications.setupFcmPushNotifications();
+    _getUserRoleStream();
     _cyclesStream = Services.db.streamCycles();
     _cyclesSubscription = _cyclesStream.listen((cycles) {
       _syncReminderStatus(cycles);
@@ -70,8 +104,10 @@ class _DashboardScreenState extends State<DashboardScreen>
 
   @override
   void dispose() {
+    _reminderSyncGeneration++;
     WidgetsBinding.instance.removeObserver(this);
     _cyclesSubscription?.cancel();
+    _userRoleSubscription?.cancel();
     super.dispose();
   }
 
@@ -105,6 +141,7 @@ class _DashboardScreenState extends State<DashboardScreen>
     bool isTodayLogged,
     DateTime now,
   ) async {
+    final syncGen = ++_reminderSyncGeneration;
     try {
       final cached = Services.db.getLatestNotificationPreferences(chartId);
       final enabled =
@@ -112,8 +149,14 @@ class _DashboardScreenState extends State<DashboardScreen>
           (await _getNotificationPreferencesStream(
             chartId,
           ).first).dailyLoggingReminder;
-      final roleStr = await Services.db.streamUserRole().first;
-      final role = UserRole.fromString(roleStr);
+      final role = await _resolveUserRole();
+
+      if (!mounted ||
+          syncGen != _reminderSyncGeneration ||
+          Services.db.currentUser == null ||
+          Services.db.currentChartId != chartId) {
+        return;
+      }
 
       await Services.notifications.syncReminderSchedule(
         chartId: chartId,
@@ -147,8 +190,12 @@ class _DashboardScreenState extends State<DashboardScreen>
           await _getNotificationPreferencesStream(chartId).first;
       if (!prefs.breastSelfExamReminder) return;
 
-      final roleStr = await Services.db.streamUserRole().first;
-      final role = UserRole.fromString(roleStr);
+      final role = await _resolveUserRole();
+      if (!mounted ||
+          Services.db.currentUser == null ||
+          Services.db.currentChartId != chartId) {
+        return;
+      }
       await Services.notifications.notifyBreastSelfExam(role: role, now: now);
     } catch (e) {
       Services.logger.warning(

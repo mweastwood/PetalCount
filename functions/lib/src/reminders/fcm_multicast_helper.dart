@@ -56,9 +56,10 @@ Future<Map<String, Map<String, dynamic>>> fetchUsersInBatches(
 /// its cycle observations or emit health-content notifications.
 bool isEncryptedOrMigratingChart(Map<String, dynamic>? chart) {
   if (chart == null) return false;
-  final version = chart['encryptionVersion'];
-  if (version is num && version >= 1) return true;
-  if (chart['encryptionState'] == 'migrating') return true;
+  if (chart['encryptionVersion'] != null) return true;
+  final state = chart['encryptionState'];
+  if (state is String && state.trim().isNotEmpty) return true;
+  if (state != null && state is! String) return true;
   final keyId = chart['keyId'];
   if (keyId is String && keyId.trim().isNotEmpty) return true;
   final wrappedKeys = chart['wrappedKeys'];

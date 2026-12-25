@@ -133,6 +133,10 @@ void main() {
           isEncryptedOrMigratingChart({'encryptionState': 'migrating'}),
           isTrue,
         );
+        expect(
+          isEncryptedOrMigratingChart({'encryptionState': 'active'}),
+          isTrue,
+        );
         expect(isEncryptedOrMigratingChart({'keyId': 'k1'}), isTrue);
         expect(
           isEncryptedOrMigratingChart({

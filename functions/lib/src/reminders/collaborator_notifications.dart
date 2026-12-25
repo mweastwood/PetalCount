@@ -68,12 +68,17 @@ Future<CollaboratorNotificationResult> _processEncryptedCycleNotification({
           ? rawAuthor.trim()
           : null;
 
-  final collaboratorUserIdentifiers = extractStringList(chartData['userIds'])
-      .where(
-        (userId) =>
-            authorUserIdentifier == null || userId != authorUserIdentifier,
-      )
-      .toList();
+  final chartUserIds = extractStringList(chartData['userIds']);
+  if (authorUserIdentifier == null ||
+      !chartUserIds.contains(authorUserIdentifier)) {
+    return const CollaboratorNotificationResult(
+      notificationsDispatched: 0,
+      tokensNotified: 0,
+    );
+  }
+
+  final collaboratorUserIdentifiers =
+      chartUserIds.where((userId) => userId != authorUserIdentifier).toList();
   if (collaboratorUserIdentifiers.isEmpty) {
     return const CollaboratorNotificationResult(
       notificationsDispatched: 0,

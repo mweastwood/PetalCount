@@ -10,19 +10,30 @@ import '../security/key_store_service.dart';
 import 'local_notification_service.dart';
 import 'notification_service_interface.dart';
 
+LocalNotificationService? _backgroundNotificationService;
+EncryptedPushNotificationHandler? _backgroundEncryptedPushHandler;
+
+/// Resets the isolate-scoped background push handler cache (for unit tests).
+@visibleForTesting
+void resetBackgroundEncryptedPushHandlerForTesting() {
+  _backgroundNotificationService = null;
+  _backgroundEncryptedPushHandler = null;
+}
+
 /// Top-level background FCM entry point for Android silent encrypted chart
 /// wakeups (`type == 'encrypted_chart_update'`).
 ///
-/// Runs in a dedicated background isolate, loads the cached Chart Key (or
-/// unwraps it using the cached UMK in [SecureKeyStoreService]), decrypts the
-/// updated cycle locally, evaluates fertility / Peak / partner-support alerts,
-/// and posts the rich local notification without ever exposing health data to
-/// Cloud Functions or FCM.
+/// Runs in a dedicated background isolate on Android, loads the cached Chart
+/// Key (or unwraps it using the cached UMK in [SecureKeyStoreService]),
+/// decrypts the updated cycle locally from server data, evaluates fertility /
+/// Peak / partner-support alerts for the newly logged observation, and posts
+/// the rich local notification without ever exposing health data to Cloud
+/// Functions or FCM.
 @pragma('vm:entry-point')
 Future<void> petalCountFirebaseMessagingBackgroundHandler(
   RemoteMessage message,
 ) async {
-  if (kIsWeb) return;
+  if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
   if (message.data['type'] != EncryptedPushNotificationHandler.messageType) {
     return;
   }
@@ -33,18 +44,20 @@ Future<void> petalCountFirebaseMessagingBackgroundHandler(
       await Firebase.initializeApp();
     }
 
-    final auth = FirebaseAuth.instance;
-    final firestore = FirebaseFirestore.instance;
-    final keyStore = SecureKeyStoreService();
-    final notifications = LocalNotificationService();
-    await notifications.init();
+    var notifications = _backgroundNotificationService;
+    if (notifications == null) {
+      notifications = LocalNotificationService();
+      await notifications.init();
+      _backgroundNotificationService = notifications;
+    }
 
-    final handler = EncryptedPushNotificationHandler.forFirebase(
-      auth: auth,
-      firestore: firestore,
-      keyStore: keyStore,
-      notifications: notifications,
-    );
+    final handler = _backgroundEncryptedPushHandler ??=
+        EncryptedPushNotificationHandler.forFirebase(
+          auth: FirebaseAuth.instance,
+          firestore: FirebaseFirestore.instance,
+          keyStore: SecureKeyStoreService(),
+          notifications: notifications,
+        );
     await handler.handleEncryptedChartUpdate(message.data);
   } catch (_) {
     // Fail closed silently in background isolate — never crash or log secrets.
@@ -56,6 +69,7 @@ Future<void> petalCountFirebaseMessagingBackgroundHandler(
 /// and dispatching a rich local alert when partner fertility/Peak rules match.
 class EncryptedPushNotificationHandler {
   static const String messageType = 'encrypted_chart_update';
+  static const String lastObservationEventField = 'lastObservationEvent';
   static const int _maxTrackedEventIds = 100;
 
   final String? Function() _getCurrentUserId;
@@ -90,10 +104,14 @@ class EncryptedPushNotificationHandler {
     required NotificationService notifications,
     DateTime Function()? now,
   }) {
+    const serverOnly = GetOptions(source: Source.server);
     return EncryptedPushNotificationHandler(
       getCurrentUserId: () => auth.currentUser?.uid,
       fetchChartData: (chartId) async {
-        final snap = await firestore.collection('charts').doc(chartId).get();
+        final snap = await firestore
+            .collection('charts')
+            .doc(chartId)
+            .get(serverOnly);
         return snap.exists ? snap.data() : null;
       },
       fetchCycleData: (chartId, cycleDocId) async {
@@ -102,11 +120,14 @@ class EncryptedPushNotificationHandler {
             .doc(chartId)
             .collection('cycles')
             .doc(cycleDocId)
-            .get();
+            .get(serverOnly);
         return snap.exists ? snap.data() : null;
       },
       fetchUserData: (uid) async {
-        final snap = await firestore.collection('users').doc(uid).get();
+        final snap = await firestore
+            .collection('users')
+            .doc(uid)
+            .get(serverOnly);
         return snap.exists ? snap.data() : null;
       },
       keyStore: keyStore,
@@ -131,7 +152,8 @@ class EncryptedPushNotificationHandler {
   ///
   /// Returns `true` if a local notification was dispatched, or `false` if the
   /// update was ignored (signed out, self-authored, non-fertile, disabled
-  /// preferences, missing/locked keys, stale historical edit, or duplicate).
+  /// preferences, missing/locked/revoked keys, stale historical edit, or
+  /// duplicate).
   Future<bool> handleEncryptedChartUpdate(Map<String, dynamic> data) async {
     if (data['type']?.toString() != messageType) {
       return false;
@@ -246,36 +268,69 @@ class EncryptedPushNotificationHandler {
       }
 
       final cycle = Cycle.fromMap(plaintext);
-      final latestPartner = _findLatestPartnerObservation(cycle, uid);
-      if (latestPartner == null) {
+      final target = _resolveTriggeringPartnerObservation(
+        cycle: cycle,
+        plaintext: plaintext,
+        currentUid: uid,
+      );
+      if (target == null) {
         _recordHandledEvent(dedupeKey);
         return false;
       }
 
-      // Guard against stale alerts from edits to historical cycles.
+      // Guard against stale alerts from edits to historical dates/cycles.
       final currentNow = _now();
-      final daysDelta = calendarDaysBetween(
-        latestPartner.entry.date,
-        currentNow,
-      );
+      final daysDelta = calendarDaysBetween(target.entry.date, currentNow);
       if (daysDelta < -1 || daysDelta > 2) {
         _recordHandledEvent(dedupeKey);
         return false;
       }
 
-      final targetEntry = latestPartner.entry;
-      final isFertile = CreightonLogic.isFertileMucusPattern(
+      final targetEntry = target.entry;
+      final targetObs = target.observation;
+
+      // Pain-only or intercourse-only observations never trigger fertility alerts.
+      if (!targetObs.hasFertilityData) {
+        _recordHandledEvent(dedupeKey);
+        return false;
+      }
+
+      final entryIsFertile = CreightonLogic.isFertileMucusPattern(
         entry: targetEntry,
         bipCodes: cycle.bipCodes,
       );
+      final singleObsEntry = DailyEntry(
+        date: targetEntry.date,
+        resolvedVdrsCode: targetObs.vdrsCode,
+        observations: [targetObs],
+        painLevel: 0,
+        painTypes: const [],
+        comments: '',
+      );
+      final obsIsFertile =
+          entryIsFertile &&
+          CreightonLogic.isFertileMucusPattern(
+            entry: singleObsEntry,
+            bipCodes: cycle.bipCodes,
+          );
+
       final rawPeakLabel = targetEntry.peakDayLabel;
       final peakLabel = rawPeakLabel != null && rawPeakLabel.trim().isNotEmpty
           ? rawPeakLabel.trim()
           : null;
       final isAlertWorthy =
-          isFertile || peakLabel != null || targetEntry.isPeakDay;
+          obsIsFertile || peakLabel != null || targetEntry.isPeakDay;
 
       if (!isAlertWorthy) {
+        _recordHandledEvent(dedupeKey);
+        return false;
+      }
+
+      final phaseKey = peakLabel ?? 'fertile';
+      final notificationKey =
+          'e2ee:$chartId:${targetEntry.date.dateKey}:$phaseKey';
+      final alertDedupeKey = '$uid:$notificationKey';
+      if (_handledEventIds.contains(alertDedupeKey)) {
         _recordHandledEvent(dedupeKey);
         return false;
       }
@@ -288,9 +343,6 @@ class EncryptedPushNotificationHandler {
             peakDayLabel: peakLabel,
           );
 
-      final notificationKey = eventId.isNotEmpty
-          ? 'e2ee:$chartId:$eventId'
-          : 'e2ee:$chartId:${targetEntry.date.dateKey}';
       await _notifications.showNotification(
         id: computeStableNotificationId(notificationKey),
         title: message.title,
@@ -298,6 +350,7 @@ class EncryptedPushNotificationHandler {
       );
 
       _recordHandledEvent(dedupeKey);
+      _recordHandledEvent(alertDedupeKey);
       return true;
     } finally {
       if (dedupeKey.isNotEmpty) {
@@ -312,6 +365,17 @@ class EncryptedPushNotificationHandler {
     required String requiredKeyId,
     required Map<String, dynamic> chartData,
   }) async {
+    // Verify wrappedKeys[uid] is still present before reusing any cached key
+    // so revoked collaborators fail closed and evict stale local cache.
+    final wrappedKeys = chartData['wrappedKeys'];
+    final rawWrap = wrappedKeys is Map ? wrappedKeys[uid] : null;
+    if (rawWrap is! Map) {
+      try {
+        await _keyStore.deleteChartKey(chartId);
+      } catch (_) {}
+      return null;
+    }
+
     final cached = await _keyStore.readChartKey(chartId);
     if (cached != null && cached.keyId == requiredKeyId) {
       return cached.key;
@@ -322,12 +386,6 @@ class EncryptedPushNotificationHandler {
     final chartKeyId = (chartData['keyId'] as String?)?.trim() ?? '';
     if (chartKeyId != requiredKeyId ||
         !PairingPayload.isValidIdentifierSegment(requiredKeyId)) {
-      return null;
-    }
-
-    final wrappedKeys = chartData['wrappedKeys'];
-    final rawWrap = wrappedKeys is Map ? wrappedKeys[uid] : null;
-    if (rawWrap is! Map) {
       return null;
     }
 
@@ -360,12 +418,55 @@ class EncryptedPushNotificationHandler {
     }
   }
 
-  ({DailyEntry entry, Observation observation})? _findLatestPartnerObservation(
-    Cycle cycle,
-    String currentUid,
-  ) {
+  /// Resolves the specific partner observation that triggered this cycle write.
+  ///
+  /// Prefers the AEAD-encrypted `lastObservationEvent` metadata embedded by
+  /// `saveObservation` (which identifies the exact `dateKey` and
+  /// `observationId` saved, avoiding clinical-date timestamp inversions and
+  /// backfill false positives). Falls back to wall-clock creation order encoded
+  /// in `Observation.id` (`obs_<micros>_<rand>`) if absent.
+  ({DailyEntry entry, Observation observation})?
+  _resolveTriggeringPartnerObservation({
+    required Cycle cycle,
+    required Map<String, dynamic> plaintext,
+    required String currentUid,
+  }) {
+    final rawEvent = plaintext[lastObservationEventField];
+    if (rawEvent is Map) {
+      final eventDateKey = rawEvent['dateKey']?.toString().trim() ?? '';
+      final eventObsId = rawEvent['observationId']?.toString().trim() ?? '';
+      if (eventDateKey.isNotEmpty && eventObsId.isNotEmpty) {
+        final entry = cycle.dailyEntries[eventDateKey];
+        if (entry == null) {
+          return null;
+        }
+        for (final obs in entry.observations) {
+          if (obs.id == eventObsId) {
+            final authorUid = obs.userId.trim();
+            if (authorUid.isNotEmpty && authorUid == currentUid) {
+              return null;
+            }
+            return (entry: entry, observation: obs);
+          }
+        }
+        return null;
+      }
+    }
+
+    return _findLatestPartnerObservationFallback(cycle, currentUid);
+  }
+
+  static int? _extractObservationCreationMicros(String observationId) {
+    final parts = observationId.split('_');
+    if (parts.length < 2) return null;
+    return int.tryParse(parts[1]);
+  }
+
+  ({DailyEntry entry, Observation observation})?
+  _findLatestPartnerObservationFallback(Cycle cycle, String currentUid) {
     DailyEntry? bestEntry;
     Observation? bestObs;
+    int? bestMicros;
 
     for (final entry in cycle.dailyEntries.values) {
       for (final obs in entry.observations) {
@@ -373,12 +474,28 @@ class EncryptedPushNotificationHandler {
         if (authorUid.isNotEmpty && authorUid == currentUid) {
           continue;
         }
-        if (bestObs == null ||
-            obs.timestamp.isAfter(bestObs.timestamp) ||
-            (obs.timestamp.isAtSameMomentAs(bestObs.timestamp) &&
-                entry.date.isAfter(bestEntry!.date))) {
+        final micros = _extractObservationCreationMicros(obs.id);
+        final bool isNewer;
+        if (bestObs == null) {
+          isNewer = true;
+        } else if (micros != null && bestMicros != null) {
+          isNewer =
+              micros > bestMicros ||
+              (micros == bestMicros && entry.date.isAfter(bestEntry!.date));
+        } else if (micros != null && bestMicros == null) {
+          isNewer = true;
+        } else if (micros == null && bestMicros != null) {
+          isNewer = false;
+        } else {
+          isNewer =
+              obs.timestamp.isAfter(bestObs.timestamp) ||
+              (obs.timestamp.isAtSameMomentAs(bestObs.timestamp) &&
+                  entry.date.isAfter(bestEntry!.date));
+        }
+        if (isNewer) {
           bestEntry = entry;
           bestObs = obs;
+          bestMicros = micros;
         }
       }
     }
