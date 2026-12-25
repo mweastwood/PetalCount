@@ -500,56 +500,58 @@ mixin _FirebaseCycleOps on _FirebaseDatabaseServiceBase, _FirebaseCryptoOps {
     final chartId = currentChartId;
     if (chartId == null) return;
 
-    final generation = _cacheGeneration;
-    final uid = _currentUserIdOrNull;
-    final crypto = await _resolveChartCrypto(chartId, forWrite: true);
-    final cycleRef = _db
-        .collection('charts')
-        .doc(chartId)
-        .collection('cycles')
-        .doc(cycleId);
+    await _withChartWriteLock(chartId, () async {
+      final generation = _cacheGeneration;
+      final uid = _currentUserIdOrNull;
+      final crypto = await _resolveChartCrypto(chartId, forWrite: true);
+      final cycleRef = _db
+          .collection('charts')
+          .doc(chartId)
+          .collection('cycles')
+          .doc(cycleId);
 
-    final savedCycle = await _db.runTransaction<Cycle?>((transaction) async {
-      final doc = await transaction.get(cycleRef);
-      if (!doc.exists || doc.data() == null) return null;
+      final savedCycle = await _db.runTransaction<Cycle?>((transaction) async {
+        final doc = await transaction.get(cycleRef);
+        if (!doc.exists || doc.data() == null) return null;
 
-      final existingData = doc.data()!;
-      var writeCrypto = await _resolveWriteCryptoForExistingDoc(
-        chartId: chartId,
-        existingData: existingData,
-        initialCrypto: crypto,
-      );
-      final decoded = await _decodeCycleDoc(
-        chartId: chartId,
-        docId: cycleId,
-        data: existingData,
-        preResolvedCrypto: writeCrypto.isEncrypted ? writeCrypto : null,
-      );
-      if (decoded.crypto != null) {
-        writeCrypto = decoded.crypto!;
+        final existingData = doc.data()!;
+        var writeCrypto = await _resolveWriteCryptoForExistingDoc(
+          chartId: chartId,
+          existingData: existingData,
+          initialCrypto: crypto,
+        );
+        final decoded = await _decodeCycleDoc(
+          chartId: chartId,
+          docId: cycleId,
+          data: existingData,
+          preResolvedCrypto: writeCrypto.isEncrypted ? writeCrypto : null,
+        );
+        if (decoded.crypto != null) {
+          writeCrypto = decoded.crypto!;
+        }
+        final updatedCycle =
+            CycleCoordinator.recalculateCycleWithBasicInfertilePattern(
+              targetCycle: decoded.cycle,
+              basicInfertilePatternCodes: bipCodes,
+            );
+        final payload = await _encodeCycleForStorage(
+          chartId: chartId,
+          cycle: updatedCycle,
+          crypto: writeCrypto,
+        );
+        transaction.set(cycleRef, payload);
+        return updatedCycle;
+      });
+
+      if (savedCycle != null) {
+        _upsertCycleInCache(
+          chartId: chartId,
+          cycle: savedCycle,
+          generation: generation,
+          uid: uid,
+        );
       }
-      final updatedCycle =
-          CycleCoordinator.recalculateCycleWithBasicInfertilePattern(
-            targetCycle: decoded.cycle,
-            basicInfertilePatternCodes: bipCodes,
-          );
-      final payload = await _encodeCycleForStorage(
-        chartId: chartId,
-        cycle: updatedCycle,
-        crypto: writeCrypto,
-      );
-      transaction.set(cycleRef, payload);
-      return updatedCycle;
     });
-
-    if (savedCycle != null) {
-      _upsertCycleInCache(
-        chartId: chartId,
-        cycle: savedCycle,
-        generation: generation,
-        uid: uid,
-      );
-    }
   }
 
   @override
@@ -557,55 +559,58 @@ mixin _FirebaseCycleOps on _FirebaseDatabaseServiceBase, _FirebaseCryptoOps {
     final chartId = currentChartId;
     if (chartId == null) return;
 
-    final generation = _cacheGeneration;
-    final uid = _currentUserIdOrNull;
-    final crypto = await _resolveChartCrypto(chartId, forWrite: true);
-    final cycleRef = _db
-        .collection('charts')
-        .doc(chartId)
-        .collection('cycles')
-        .doc(cycleId);
+    await _withChartWriteLock(chartId, () async {
+      final generation = _cacheGeneration;
+      final uid = _currentUserIdOrNull;
+      final crypto = await _resolveChartCrypto(chartId, forWrite: true);
+      final cycleRef = _db
+          .collection('charts')
+          .doc(chartId)
+          .collection('cycles')
+          .doc(cycleId);
 
-    final savedCycle = await _db.runTransaction<Cycle?>((transaction) async {
-      final doc = await transaction.get(cycleRef);
-      if (!doc.exists || doc.data() == null) return null;
+      final savedCycle = await _db.runTransaction<Cycle?>((transaction) async {
+        final doc = await transaction.get(cycleRef);
+        if (!doc.exists || doc.data() == null) return null;
 
-      final existingData = doc.data()!;
-      var writeCrypto = await _resolveWriteCryptoForExistingDoc(
-        chartId: chartId,
-        existingData: existingData,
-        initialCrypto: crypto,
-      );
-      final decoded = await _decodeCycleDoc(
-        chartId: chartId,
-        docId: cycleId,
-        data: existingData,
-        preResolvedCrypto: writeCrypto.isEncrypted ? writeCrypto : null,
-      );
-      if (decoded.crypto != null) {
-        writeCrypto = decoded.crypto!;
+        final existingData = doc.data()!;
+        var writeCrypto = await _resolveWriteCryptoForExistingDoc(
+          chartId: chartId,
+          existingData: existingData,
+          initialCrypto: crypto,
+        );
+        final decoded = await _decodeCycleDoc(
+          chartId: chartId,
+          docId: cycleId,
+          data: existingData,
+          preResolvedCrypto: writeCrypto.isEncrypted ? writeCrypto : null,
+        );
+        if (decoded.crypto != null) {
+          writeCrypto = decoded.crypto!;
+        }
+        final updatedCycle =
+            CycleCoordinator.recalculateCycleWithManualPeakDate(
+              targetCycle: decoded.cycle,
+              manualPeakDate: peakDate,
+            );
+        final payload = await _encodeCycleForStorage(
+          chartId: chartId,
+          cycle: updatedCycle,
+          crypto: writeCrypto,
+        );
+        transaction.set(cycleRef, payload);
+        return updatedCycle;
+      });
+
+      if (savedCycle != null) {
+        _upsertCycleInCache(
+          chartId: chartId,
+          cycle: savedCycle,
+          generation: generation,
+          uid: uid,
+        );
       }
-      final updatedCycle = CycleCoordinator.recalculateCycleWithManualPeakDate(
-        targetCycle: decoded.cycle,
-        manualPeakDate: peakDate,
-      );
-      final payload = await _encodeCycleForStorage(
-        chartId: chartId,
-        cycle: updatedCycle,
-        crypto: writeCrypto,
-      );
-      transaction.set(cycleRef, payload);
-      return updatedCycle;
     });
-
-    if (savedCycle != null) {
-      _upsertCycleInCache(
-        chartId: chartId,
-        cycle: savedCycle,
-        generation: generation,
-        uid: uid,
-      );
-    }
   }
 
   Future<({String targetCycleId, _ChartCryptoState crypto})>
@@ -988,57 +993,59 @@ mixin _FirebaseCycleOps on _FirebaseDatabaseServiceBase, _FirebaseCryptoOps {
     final chartId = currentChartId;
     if (chartId == null) return;
 
-    final generation = _cacheGeneration;
-    final uid = _currentUserIdOrNull;
-    final crypto = await _resolveChartCrypto(chartId, forWrite: true);
-    final cycleRef = _db
-        .collection('charts')
-        .doc(chartId)
-        .collection('cycles')
-        .doc(cycleId);
+    await _withChartWriteLock(chartId, () async {
+      final generation = _cacheGeneration;
+      final uid = _currentUserIdOrNull;
+      final crypto = await _resolveChartCrypto(chartId, forWrite: true);
+      final cycleRef = _db
+          .collection('charts')
+          .doc(chartId)
+          .collection('cycles')
+          .doc(cycleId);
 
-    final savedCycle = await _db.runTransaction<Cycle?>((transaction) async {
-      final doc = await transaction.get(cycleRef);
-      if (!doc.exists || doc.data() == null) return null;
+      final savedCycle = await _db.runTransaction<Cycle?>((transaction) async {
+        final doc = await transaction.get(cycleRef);
+        if (!doc.exists || doc.data() == null) return null;
 
-      final existingData = doc.data()!;
-      var writeCrypto = await _resolveWriteCryptoForExistingDoc(
-        chartId: chartId,
-        existingData: existingData,
-        initialCrypto: crypto,
-      );
-      final decoded = await _decodeCycleDoc(
-        chartId: chartId,
-        docId: cycleId,
-        data: existingData,
-        preResolvedCrypto: writeCrypto.isEncrypted ? writeCrypto : null,
-      );
-      if (decoded.crypto != null) {
-        writeCrypto = decoded.crypto!;
+        final existingData = doc.data()!;
+        var writeCrypto = await _resolveWriteCryptoForExistingDoc(
+          chartId: chartId,
+          existingData: existingData,
+          initialCrypto: crypto,
+        );
+        final decoded = await _decodeCycleDoc(
+          chartId: chartId,
+          docId: cycleId,
+          data: existingData,
+          preResolvedCrypto: writeCrypto.isEncrypted ? writeCrypto : null,
+        );
+        if (decoded.crypto != null) {
+          writeCrypto = decoded.crypto!;
+        }
+        final updatedCycle = CycleCoordinator.removeObservationFromCycle(
+          targetCycle: decoded.cycle,
+          date: date,
+          observationIdentifier: observationId,
+        );
+        if (updatedCycle == null) return null;
+
+        final payload = await _encodeCycleForStorage(
+          chartId: chartId,
+          cycle: updatedCycle,
+          crypto: writeCrypto,
+        );
+        transaction.set(cycleRef, payload);
+        return updatedCycle;
+      });
+
+      if (savedCycle != null) {
+        _upsertCycleInCache(
+          chartId: chartId,
+          cycle: savedCycle,
+          generation: generation,
+          uid: uid,
+        );
       }
-      final updatedCycle = CycleCoordinator.removeObservationFromCycle(
-        targetCycle: decoded.cycle,
-        date: date,
-        observationIdentifier: observationId,
-      );
-      if (updatedCycle == null) return null;
-
-      final payload = await _encodeCycleForStorage(
-        chartId: chartId,
-        cycle: updatedCycle,
-        crypto: writeCrypto,
-      );
-      transaction.set(cycleRef, payload);
-      return updatedCycle;
     });
-
-    if (savedCycle != null) {
-      _upsertCycleInCache(
-        chartId: chartId,
-        cycle: savedCycle,
-        generation: generation,
-        uid: uid,
-      );
-    }
   }
 }

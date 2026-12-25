@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:barcode/barcode.dart' as bc;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -323,7 +325,7 @@ class _ChartPairingReceiverPanelState extends State<ChartPairingReceiverPanel> {
   @override
   void initState() {
     super.initState();
-    _applyInitialInput();
+    _applyInitialInputSync();
     AppRouteManager.pendingPairingPayload.addListener(_onPendingLinkChanged);
   }
 
@@ -335,24 +337,31 @@ class _ChartPairingReceiverPanelState extends State<ChartPairingReceiverPanel> {
     super.dispose();
   }
 
-  void _applyInitialInput() {
+  void _applyInitialInputSync() {
     if (widget.initialInput != null && widget.initialInput!.trim().isNotEmpty) {
       _codeController.text = widget.initialInput!.trim();
       return;
     }
-    _prefillFromPendingPayload();
-  }
-
-  void _onPendingLinkChanged() {
-    if (!mounted) return;
-    _prefillFromPendingPayload();
-  }
-
-  void _prefillFromPendingPayload() {
     final pending = AppRouteManager.pendingPairingPayload.value;
     if (pending == null) return;
     if (widget.expectedChartId != null &&
         pending.chartId != widget.expectedChartId) {
+      return;
+    }
+    _codeController.text = PairingPayloadCodec.encode(pending);
+    _prefilledFromLink = true;
+  }
+
+  void _onPendingLinkChanged() {
+    if (!mounted || _isSubmitting) return;
+    final pending = AppRouteManager.pendingPairingPayload.value;
+    if (pending == null) return;
+    if (widget.expectedChartId != null &&
+        pending.chartId != widget.expectedChartId) {
+      return;
+    }
+    // Do not overwrite text the user is actively typing.
+    if (_codeController.text.trim().isNotEmpty && !_prefilledFromLink) {
       return;
     }
     setState(() {
@@ -420,8 +429,11 @@ class _ChartPairingReceiverPanelState extends State<ChartPairingReceiverPanel> {
       if (pending != null && pending.chartId == payload.chartId) {
         AppRouteManager.clearPendingPairingPayload();
       }
-      _codeController.clear();
+      // Check `mounted` before touching `_codeController` because the real
+      // Firestore snapshot listener in `_ActiveChartPairingGate` may already
+      // have swapped out `ChartPairingPendingScreen` and disposed this panel.
       if (!mounted) return;
+      _codeController.clear();
       widget.onPaired?.call();
     } catch (e) {
       if (!mounted) return;
@@ -540,35 +552,135 @@ class _PairingQrScannerPage extends StatefulWidget {
   State<_PairingQrScannerPage> createState() => _PairingQrScannerPageState();
 }
 
-class _PairingQrScannerPageState extends State<_PairingQrScannerPage> {
+class _PairingQrScannerPageState extends State<_PairingQrScannerPage>
+    with WidgetsBindingObserver {
   final MobileScannerController _controller = MobileScannerController(
     formats: const [BarcodeFormat.qrCode],
   );
   bool _hasPopped = false;
+  String? _statusHint;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!_controller.value.hasCameraPermission) return;
+    switch (state) {
+      case AppLifecycleState.resumed:
+        unawaited(_controller.start());
+      case AppLifecycleState.inactive:
+      case AppLifecycleState.paused:
+      case AppLifecycleState.detached:
+      case AppLifecycleState.hidden:
+        unawaited(_controller.stop());
+    }
+  }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _controller.dispose();
     super.dispose();
   }
 
   void _onDetect(BarcodeCapture capture) {
-    if (_hasPopped) return;
+    if (_hasPopped || !mounted) return;
     for (final barcode in capture.barcodes) {
       final raw = barcode.rawValue?.trim();
-      if (raw != null && raw.isNotEmpty) {
-        _hasPopped = true;
-        Navigator.of(context).pop(raw);
-        return;
+      if (raw == null || raw.isEmpty) continue;
+      try {
+        PairingPayloadCodec.decode(raw);
+      } on FormatException {
+        if (mounted && _statusHint == null) {
+          setState(() {
+            _statusHint =
+                'Not a PetalCount pairing QR code. Point at your partner\'s pairing QR code.';
+          });
+        }
+        continue;
       }
+      _hasPopped = true;
+      unawaited(_controller.stop());
+      Navigator.of(context).pop(raw);
+      return;
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     return Scaffold(
       appBar: AppBar(title: const Text('Scan Pairing QR Code')),
-      body: MobileScanner(controller: _controller, onDetect: _onDetect),
+      body: Stack(
+        children: [
+          MobileScanner(
+            controller: _controller,
+            onDetect: _onDetect,
+            errorBuilder: (context, error) => Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.videocam_off_outlined,
+                      size: 48,
+                      color: theme.colorScheme.error,
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      'Camera unavailable',
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      error.errorCode == MobileScannerErrorCode.permissionDenied
+                          ? 'Camera permission was denied. Enable camera access in settings or paste the pairing code instead.'
+                          : 'Could not start the camera scanner. Close this screen and paste the pairing code instead.',
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    FilledButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      child: const Text('Close'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          if (_statusHint != null)
+            Positioned(
+              left: 16,
+              right: 16,
+              bottom: 24,
+              child: Material(
+                color: theme.colorScheme.errorContainer,
+                borderRadius: BorderRadius.circular(8),
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Text(
+                    _statusHint!,
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onErrorContainer,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }

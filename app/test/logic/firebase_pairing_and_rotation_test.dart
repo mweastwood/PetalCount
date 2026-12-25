@@ -561,5 +561,415 @@ void main() {
         expect(fakeDb.store['charts/$chartId']!['keyId'], equals(oldKeyId));
       },
     );
+
+    test(
+      'acceptChartPairingPayload rejects charts with encryptionState == migrating',
+      () async {
+        await alice.dbService.createChart();
+        final chartId = alice.dbService.currentChartId!;
+        await alice.dbService.invitePartner('bob@example.com');
+        await bob.dbService.acceptInvitation('bob@example.com');
+        final payload = await alice.dbService.createChartPairingPayload(
+          chartId,
+        );
+
+        fakeDb.store['charts/$chartId'] = {
+          ...fakeDb.store['charts/$chartId']!,
+          'encryptionState': 'migrating',
+        };
+
+        await expectLater(
+          () => bob.dbService.acceptChartPairingPayload(payload),
+          throwsA(
+            isA<ChartEncryptionException>().having(
+              (e) => e.message,
+              'message',
+              contains('upgrading'),
+            ),
+          ),
+        );
+      },
+    );
+
+    test(
+      'leaveChart removes departing collaborator label from encrypted metadataCiphertext and skips gracefully when unpaired',
+      () async {
+        await alice.dbService.createChart();
+        final chartId = alice.dbService.currentChartId!;
+        await alice.dbService.invitePartner('bob@example.com');
+        await bob.dbService.acceptInvitation('bob@example.com');
+
+        // Case 1: Unpaired Bob leaves — skips metadata cleanup gracefully without throwing.
+        await bob.dbService.leaveChart(chartId);
+        expect(
+          fakeDb.store['charts/$chartId']!['userIds'],
+          equals(['user_alice']),
+        );
+        expect(fakeDb.store['charts/$chartId']!['keyRotationPending'], isTrue);
+
+        // Re-invite & pair Bob so his label is inside encrypted metadataCiphertext.
+        await alice.dbService.invitePartner('bob@example.com');
+        await bob.dbService.acceptInvitation('bob@example.com');
+        final payload = await alice.dbService.createChartPairingPayload(
+          chartId,
+        );
+        await bob.dbService.acceptChartPairingPayload(payload);
+
+        var aliceCharts = await alice.dbService.streamAvailableCharts().first;
+        expect(
+          (aliceCharts.single['collaboratorLabels'] as Map).keys,
+          containsAll(['user_alice', 'user_bob']),
+        );
+
+        // Case 2: Paired Bob leaves — his label is removed from encrypted metadataCiphertext.
+        await bob.dbService.leaveChart(chartId);
+        aliceCharts = await alice.dbService.streamAvailableCharts().first;
+        expect(
+          (aliceCharts.single['collaboratorLabels'] as Map).keys.toList(),
+          equals(['user_alice']),
+        );
+      },
+    );
+
+    test(
+      'rotateChartKey revokes remaining collaborator wrappedKeys until re-paired',
+      () async {
+        await alice.dbService.createChart();
+        final chartId = alice.dbService.currentChartId!;
+        await alice.dbService.startNewCycle(DateTime(2026, 9, 1), ['6C']);
+        await alice.dbService.invitePartner('bob@example.com');
+        await bob.dbService.acceptInvitation('bob@example.com');
+        final payload = await alice.dbService.createChartPairingPayload(
+          chartId,
+        );
+        await bob.dbService.acceptChartPairingPayload(payload);
+
+        // Alice rotates the chart key while Bob is still in userIds.
+        await alice.dbService.rotateChartKey(chartId);
+
+        bob.dbService.clearEncryptionCaches();
+        final bobCharts = await bob.dbService.streamAvailableCharts().first;
+        expect(bobCharts.single['needsPairing'], isTrue);
+        expect(
+          (fakeDb.store['charts/$chartId']!['wrappedKeys'] as Map).keys
+              .toList(),
+          equals(['user_alice']),
+        );
+
+        // Bob's cycle stream emits empty (never leaks decrypted cycles), and
+        // write/share operations fail closed with needsPairing == true.
+        final revokedCycles = await bob.dbService.streamCycles().first;
+        expect(revokedCycles, isEmpty);
+        await expectLater(
+          () => bob.dbService.startNewCycle(DateTime(2026, 10, 1), ['6C']),
+          throwsA(
+            isA<ChartEncryptionException>().having(
+              (e) => e.needsPairing,
+              'needsPairing',
+              isTrue,
+            ),
+          ),
+        );
+
+        // Once Alice shares a fresh pairing payload, Bob regains full access.
+        final newPayload = await alice.dbService.createChartPairingPayload(
+          chartId,
+        );
+        await bob.dbService.acceptChartPairingPayload(newPayload);
+        final restoredCycles = await bob.dbService.streamCycles().first;
+        expect(restoredCycles.length, equals(1));
+        expect(restoredCycles.single.startDate, equals(DateTime(2026, 9, 1)));
+      },
+    );
+
+    test(
+      'writes during staged rotationPreviousKeys encrypt under ACTIVE keyId (never revoked fallback) and createChartPairingPayload fails closed',
+      () async {
+        await alice.dbService.createChart();
+        final chartId = alice.dbService.currentChartId!;
+        await alice.dbService.startNewCycle(DateTime(2026, 9, 1), ['6C']);
+        final cycle = (await alice.dbService.streamCycles().first).single;
+        final oldKey = (await alice.keyStore.readChartKey(chartId))!;
+        final oldWrapped =
+            (fakeDb.store['charts/$chartId']!['wrappedKeys']
+                as Map)['user_alice'];
+
+        // Stage a mid-rotation state: active key is midKeyId, cycle is still under oldKeyId.
+        final midKey = await PetalCrypto.generateRandomKey();
+        final midKeyId = PetalCrypto.generateOpaqueDocId();
+        final midWrapped = await PetalCrypto.wrapKey(
+          keyToWrap: midKey,
+          wrappingKey: alice.keyManager.cachedUserMasterKey!,
+          wrappingKeyId: 'umk:v1',
+          context: 'ck:$chartId:user_alice:$midKeyId',
+        );
+        final midMetaEnv = await PetalCrypto.encryptJsonMap(
+          plaintext: const ChartMetadata(
+            collaboratorLabels: {'user_alice': 'alice@example.com'},
+          ).toMap(),
+          key: midKey,
+          keyId: midKeyId,
+          aad: PetalCrypto.buildDocumentAad(
+            chartId: chartId,
+            collection: 'charts',
+            docId: chartId,
+          ),
+        );
+        fakeDb.store['charts/$chartId'] = {
+          ...fakeDb.store['charts/$chartId']!,
+          'keyId': midKeyId,
+          'wrappedKeys': {'user_alice': midWrapped.toMap()},
+          'metadataCiphertext': midMetaEnv.toMap(),
+          'keyRotationPending': true,
+          'rotationPreviousKeys': {
+            oldKey.keyId: {
+              'wrappedKey': oldWrapped,
+              'ownerUid': 'user_alice',
+              'stagedSeq': 1,
+            },
+          },
+        };
+
+        // Sharing a pairing code while rotationPreviousKeys is non-empty MUST fail closed!
+        await expectLater(
+          () => alice.dbService.createChartPairingPayload(chartId),
+          throwsA(
+            isA<ChartEncryptionException>().having(
+              (e) => e.message,
+              'message',
+              contains('rotation is still in progress'),
+            ),
+          ),
+        );
+
+        // Updating BIP codes on the old-key cycle MUST re-encrypt under ACTIVE midKeyId!
+        alice.dbService.clearEncryptionCaches();
+        await alice.dbService.updateBipCodes(cycle.id, ['6C', '8B']);
+        expect(
+          fakeDb.store['charts/$chartId/cycles/${cycle.id}']!['keyId'],
+          equals(midKeyId),
+        );
+
+        // Saving a new observation MUST also encrypt under ACTIVE midKeyId!
+        await alice.dbService.saveObservation(
+          date: DateTime(2026, 9, 2, 10, 0),
+          sensation: Sensation.dry,
+          stretch: Stretch.none,
+          colors: const [],
+          consistencies: const [],
+          bleeding: Bleeding.none,
+          bleedingColor: '',
+          painLevel: 0,
+          painTypes: const [],
+          comment: 'Mid-rotation write',
+        );
+        expect(
+          fakeDb.store['charts/$chartId/cycles/${cycle.id}']!['keyId'],
+          equals(midKeyId),
+        );
+      },
+    );
+
+    test(
+      'streamDailySupplementLogs prioritizes active keyId > newer stagedSeq > older stagedSeq > legacy plaintext regardless of doc order',
+      () async {
+        await alice.dbService.createChart();
+        final chartId = alice.dbService.currentChartId!;
+        final activeKey = (await alice.keyStore.readChartKey(chartId))!;
+
+        final prev1Key = await PetalCrypto.generateRandomKey();
+        const prev1KeyId = 'prev-key-1';
+        final prev1Wrapped = await PetalCrypto.wrapKey(
+          keyToWrap: prev1Key,
+          wrappingKey: alice.keyManager.cachedUserMasterKey!,
+          wrappingKeyId: 'umk:v1',
+          context: 'ck:$chartId:user_alice:$prev1KeyId',
+        );
+
+        final prev2Key = await PetalCrypto.generateRandomKey();
+        const prev2KeyId = 'prev-key-2';
+        final prev2Wrapped = await PetalCrypto.wrapKey(
+          keyToWrap: prev2Key,
+          wrappingKey: alice.keyManager.cachedUserMasterKey!,
+          wrappingKeyId: 'umk:v1',
+          context: 'ck:$chartId:user_alice:$prev2KeyId',
+        );
+
+        fakeDb.store['charts/$chartId'] = {
+          ...fakeDb.store['charts/$chartId']!,
+          'rotationPreviousKeys': {
+            prev1KeyId: {
+              'wrappedKey': prev1Wrapped.toMap(),
+              'ownerUid': 'user_alice',
+              'stagedSeq': 1,
+            },
+            prev2KeyId: {
+              'wrappedKey': prev2Wrapped.toMap(),
+              'ownerUid': 'user_alice',
+              'stagedSeq': 2,
+            },
+          },
+        };
+
+        final date = DateTime(2026, 9, 5);
+        const dateKey = '2026-09-05';
+        const suppId = 'supp_priority';
+
+        // Insert active-key doc FIRST (taken=true), then prev2 (taken=false), then prev1 (taken=false),
+        // so naive last-write-wins would have returned false!
+        final activeLogId = await PetalCrypto.deriveOpaqueLogId(
+          chartKey: activeKey.key,
+          dateKey: dateKey,
+        );
+        final prev2LogId = await PetalCrypto.deriveOpaqueLogId(
+          chartKey: prev2Key,
+          dateKey: dateKey,
+        );
+        final prev1LogId = await PetalCrypto.deriveOpaqueLogId(
+          chartKey: prev1Key,
+          dateKey: dateKey,
+        );
+
+        final activeEnv = await PetalCrypto.encryptJsonMap(
+          plaintext: DailySupplementLog(
+            date: date,
+            takenDoses: {
+              suppId: [SupplementTimeOfDay.morning],
+            },
+          ).toMap(),
+          key: activeKey.key,
+          keyId: activeKey.keyId,
+          aad: PetalCrypto.buildDocumentAad(
+            chartId: chartId,
+            collection: 'supplementLogs',
+            docId: activeLogId,
+          ),
+        );
+        final prev2Env = await PetalCrypto.encryptJsonMap(
+          plaintext: DailySupplementLog(date: date, takenDoses: {}).toMap(),
+          key: prev2Key,
+          keyId: prev2KeyId,
+          aad: PetalCrypto.buildDocumentAad(
+            chartId: chartId,
+            collection: 'supplementLogs',
+            docId: prev2LogId,
+          ),
+        );
+        final prev1Env = await PetalCrypto.encryptJsonMap(
+          plaintext: DailySupplementLog(date: date, takenDoses: {}).toMap(),
+          key: prev1Key,
+          keyId: prev1KeyId,
+          aad: PetalCrypto.buildDocumentAad(
+            chartId: chartId,
+            collection: 'supplementLogs',
+            docId: prev1LogId,
+          ),
+        );
+
+        fakeDb.store['charts/$chartId/supplementLogs/$activeLogId'] = activeEnv
+            .toMap();
+        fakeDb.store['charts/$chartId/supplementLogs/$prev2LogId'] = prev2Env
+            .toMap();
+        fakeDb.store['charts/$chartId/supplementLogs/$prev1LogId'] = prev1Env
+            .toMap();
+
+        // Active key wins over prev2 & prev1 even when inserted first!
+        var logs = await alice.dbService.streamDailySupplementLogs().first;
+        expect(
+          logs[dateKey]!.isTaken(suppId, SupplementTimeOfDay.morning),
+          isTrue,
+        );
+
+        // Now remove active doc and set prev2=true, prev1=false -> stagedSeq 2 beats stagedSeq 1!
+        fakeDb.store.remove('charts/$chartId/supplementLogs/$activeLogId');
+        final prev2TrueEnv = await PetalCrypto.encryptJsonMap(
+          plaintext: DailySupplementLog(
+            date: date,
+            takenDoses: {
+              suppId: [SupplementTimeOfDay.evening],
+            },
+          ).toMap(),
+          key: prev2Key,
+          keyId: prev2KeyId,
+          aad: PetalCrypto.buildDocumentAad(
+            chartId: chartId,
+            collection: 'supplementLogs',
+            docId: prev2LogId,
+          ),
+        );
+        fakeDb.store['charts/$chartId/supplementLogs/$prev2LogId'] =
+            prev2TrueEnv.toMap();
+
+        logs = await alice.dbService.streamDailySupplementLogs().first;
+        expect(
+          logs[dateKey]!.isTaken(suppId, SupplementTimeOfDay.evening),
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'rotateChartKey executes actual >450-op multi-batch path cleanly and re-keys all logs',
+      () async {
+        await alice.dbService.createChart();
+        final chartId = alice.dbService.currentChartId!;
+        final oldKey = (await alice.keyStore.readChartKey(chartId))!;
+        const suppId = 'supp_bulk';
+
+        // Populate 230 encrypted supplement logs -> 230 sets + 230 deletes = 460 ops (> 450 threshold!).
+        final baseDate = DateTime(2025, 1, 1);
+        final oldDocIds = <String>{};
+        for (int i = 0; i < 230; i++) {
+          final date = baseDate.add(Duration(days: i));
+          final dateKey = date.dateKey;
+          final docId = await PetalCrypto.deriveOpaqueLogId(
+            chartKey: oldKey.key,
+            dateKey: dateKey,
+          );
+          oldDocIds.add(docId);
+          final env = await PetalCrypto.encryptJsonMap(
+            plaintext: DailySupplementLog(
+              date: date,
+              takenDoses: {
+                suppId: [SupplementTimeOfDay.morning],
+              },
+            ).toMap(),
+            key: oldKey.key,
+            keyId: oldKey.keyId,
+            aad: PetalCrypto.buildDocumentAad(
+              chartId: chartId,
+              collection: 'supplementLogs',
+              docId: docId,
+            ),
+          );
+          fakeDb.store['charts/$chartId/supplementLogs/$docId'] = env.toMap();
+        }
+
+        await alice.dbService.rotateChartKey(chartId);
+
+        final finalChart = fakeDb.store['charts/$chartId']!;
+        final newKeyId = finalChart['keyId'] as String;
+        expect(newKeyId, isNot(equals(oldKey.keyId)));
+        expect(finalChart['keyRotationPending'], isFalse);
+        expect(finalChart['rotationPreviousKeys'], isNull);
+
+        final remainingLogPaths = fakeDb.store.keys
+            .where((k) => k.startsWith('charts/$chartId/supplementLogs/'))
+            .toList();
+        expect(remainingLogPaths.length, equals(230));
+        for (final path in remainingLogPaths) {
+          final docId = path.split('/').last;
+          expect(oldDocIds.contains(docId), isFalse);
+          expect(fakeDb.store[path]!['keyId'], equals(newKeyId));
+        }
+
+        // Verify cold-cache decryption reads all 230 logs cleanly.
+        alice.dbService.clearEncryptionCaches();
+        final decryptedLogs = await alice.dbService
+            .streamDailySupplementLogs()
+            .first;
+        expect(decryptedLogs.length, equals(230));
+      },
+    );
   });
 }

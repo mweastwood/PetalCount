@@ -1,7 +1,12 @@
+import 'dart:async';
+
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:petal_count/logic/logic.dart';
+import 'package:petal_count/main.dart';
+import 'package:petal_count/screens/dashboard_screen.dart';
 import 'package:petal_count/screens/security/chart_pairing_pending_screen.dart';
 import 'package:petal_count/screens/settings/partner_pairing_card.dart';
 import 'package:petal_count/widgets/chart_pairing_dialog.dart';
@@ -12,6 +17,28 @@ class _SpyPairingDbService extends InMemoryDatabaseService {
   final List<String> rotatedChartIds = [];
   Object? acceptError;
   Object? rotateError;
+  Future<void> Function(PairingPayload payload)? onAcceptOverride;
+
+  StreamController<User?>? customAuthController;
+  StreamController<List<Map<String, dynamic>>>? customChartsController;
+  User? customUser;
+  String? customChartId;
+  bool overrideChartId = false;
+
+  @override
+  User? get currentUser => customUser ?? super.currentUser;
+
+  @override
+  String? get currentChartId =>
+      overrideChartId ? customChartId : super.currentChartId;
+
+  @override
+  Stream<User?> get authStateChanges =>
+      customAuthController?.stream ?? super.authStateChanges;
+
+  @override
+  Stream<List<Map<String, dynamic>>> streamAvailableCharts() =>
+      customChartsController?.stream ?? super.streamAvailableCharts();
 
   @override
   Future<PairingPayload> createChartPairingPayload(String chartId) async {
@@ -27,12 +54,42 @@ class _SpyPairingDbService extends InMemoryDatabaseService {
   Future<void> acceptChartPairingPayload(PairingPayload payload) async {
     if (acceptError != null) throw acceptError!;
     acceptedPayloads.add(payload);
+    if (onAcceptOverride != null) {
+      await onAcceptOverride!(payload);
+    }
   }
 
   @override
   Future<void> rotateChartKey(String chartId) async {
     if (rotateError != null) throw rotateError!;
     rotatedChartIds.add(chartId);
+  }
+}
+
+class _AlwaysUnlockedKeyManager extends KeyManagerService {
+  _AlwaysUnlockedKeyManager({required super.keyStore})
+    : super(
+        passkeyPrf: UnsupportedPasskeyPrfService(),
+        remoteStore: InMemoryUserKeyRemoteStore(),
+      );
+
+  UserKeyStatus _overrideStatus = UserKeyStatus.unlocked;
+  String? _overrideUid = 'user_1';
+
+  @override
+  bool get isEnforced => true;
+
+  @override
+  UserKeyStatus get status => _overrideStatus;
+
+  @override
+  String? get activeUserId => _overrideUid;
+
+  @override
+  Future<void> syncForUser(String uid) async {
+    _overrideUid = uid;
+    _overrideStatus = UserKeyStatus.unlocked;
+    notifyListeners();
   }
 }
 
@@ -270,6 +327,194 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(db.rotatedChartIds, equals(['chart_pair_1']));
+      },
+    );
+  });
+
+  group('AuthGate & _ActiveChartPairingGate Lifecycle', () {
+    testWidgets(
+      'transitions unpaired -> Dashboard without disposed-controller error, handles remote rotation recovery, and fails closed on error/missing chart',
+      (tester) async {
+        final authCtrl = StreamController<User?>.broadcast();
+        final chartsCtrl =
+            StreamController<List<Map<String, dynamic>>>.broadcast();
+        addTearDown(() async {
+          await authCtrl.close();
+          await chartsCtrl.close();
+        });
+
+        final user = MockUser(uid: 'user_1', email: 'bob@example.com');
+        db.customAuthController = authCtrl;
+        db.customChartsController = chartsCtrl;
+        db.customUser = user;
+        db.overrideChartId = true;
+        db.customChartId = 'chart_pair_1';
+
+        // Simulate real Firestore: chart snapshot flips needsPairing=false
+        // BEFORE acceptChartPairingPayload finishes awaiting post-commit writes!
+        final postCommitCompleter = Completer<void>();
+        db.onAcceptOverride = (_) async {
+          chartsCtrl.add([
+            {
+              'id': 'chart_pair_1',
+              'isEncrypted': true,
+              'encryptionVersion': 1,
+              'needsPairing': false,
+              'decryptionError': false,
+            },
+          ]);
+          await postCommitCompleter.future;
+        };
+
+        final keyManager = _AlwaysUnlockedKeyManager(
+          keyStore: InMemoryKeyStoreService(),
+        );
+        addTearDown(keyManager.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(home: AuthGate(keyManager: keyManager)),
+        );
+        authCtrl.add(user);
+        await tester.pump();
+
+        // Emit unpaired encrypted chart -> renders ChartPairingPendingScreen.
+        chartsCtrl.add([
+          {
+            'id': 'chart_pair_1',
+            'isEncrypted': true,
+            'encryptionVersion': 1,
+            'needsPairing': true,
+            'decryptionError': false,
+          },
+        ]);
+        await tester.pumpAndSettle();
+        expect(find.byType(ChartPairingPendingScreen), findsOneWidget);
+
+        // Submit pairing code; snapshot swaps to Dashboard BEFORE Future completes!
+        AppRouteManager.pendingPairingPayload.value = samplePayload;
+        await tester.pumpAndSettle();
+        final submitFinder = find.byKey(
+          const Key('submit_pairing_code_button'),
+        );
+        await tester.ensureVisible(submitFinder);
+        await tester.tap(submitFinder);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        // Gate already swapped out ChartPairingPendingScreen for DashboardScreen.
+        expect(find.byType(DashboardScreen), findsOneWidget);
+        expect(find.byType(ChartPairingPendingScreen), findsNothing);
+
+        // Now resolve acceptChartPairingPayload: must NOT throw disposed-controller FlutterError!
+        postCommitCompleter.complete();
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(AppRouteManager.pendingPairingPayload.value, isNull);
+
+        // Remote key rotation triggers decryptionError -> kicks back to Recovery screen.
+        chartsCtrl.add([
+          {
+            'id': 'chart_pair_1',
+            'isEncrypted': true,
+            'encryptionVersion': 1,
+            'needsPairing': false,
+            'decryptionError': true,
+          },
+        ]);
+        await tester.pumpAndSettle();
+        expect(find.text('Recover Chart Access'), findsOneWidget);
+
+        // Missing activeChart fails closed (never renders DashboardScreen).
+        chartsCtrl.add(const []);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('active_chart_gate_missing_screen')),
+          findsOneWidget,
+        );
+        expect(find.byType(DashboardScreen), findsNothing);
+
+        // Stream error fails closed (never renders DashboardScreen).
+        chartsCtrl.addError(Exception('transient Firestore error'));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('active_chart_gate_error_screen')),
+          findsOneWidget,
+        );
+        expect(find.byType(DashboardScreen), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'AuthGate clears AppRouteManager.pendingPairingPayload on external auth drop and account switch',
+      (tester) async {
+        final authCtrl = StreamController<User?>.broadcast();
+        final chartsCtrl =
+            StreamController<List<Map<String, dynamic>>>.broadcast();
+        addTearDown(() async {
+          await authCtrl.close();
+          await chartsCtrl.close();
+        });
+
+        final user1 = MockUser(uid: 'user_1', email: 'a@example.com');
+        final user2 = MockUser(uid: 'user_2', email: 'b@example.com');
+        db.customAuthController = authCtrl;
+        db.customChartsController = chartsCtrl;
+        db.customUser = user1;
+        db.overrideChartId = true;
+        db.customChartId = null;
+
+        final keyManager = _AlwaysUnlockedKeyManager(
+          keyStore: InMemoryKeyStoreService(),
+        );
+        addTearDown(keyManager.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(home: AuthGate(keyManager: keyManager)),
+        );
+        authCtrl.add(user1);
+        await tester.pump();
+
+        // Set pending pairing payload while signed in as user_1.
+        AppRouteManager.pendingPairingPayload.value = samplePayload;
+
+        // Account switch to user_2 MUST clear pendingPairingPayload!
+        db.customUser = user2;
+        authCtrl.add(user2);
+        await tester.pump();
+        expect(AppRouteManager.pendingPairingPayload.value, isNull);
+
+        // Re-set payload, then simulate external auth drop (null) -> MUST clear!
+        AppRouteManager.pendingPairingPayload.value = samplePayload;
+        db.customUser = null;
+        authCtrl.add(null);
+        await tester.pump();
+        expect(AppRouteManager.pendingPairingPayload.value, isNull);
+      },
+    );
+
+    testWidgets(
+      'DashboardScreen displays pending #pair= banner when already signed in and clears it on Dismiss',
+      (tester) async {
+        AppRouteManager.pendingPairingPayload.value = samplePayload;
+
+        await tester.pumpWidget(const MaterialApp(home: DashboardScreen()));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('dashboard_pending_pairing_banner')),
+          findsOneWidget,
+        );
+
+        await tester.tap(
+          find.byKey(const Key('dashboard_dismiss_pairing_button')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(AppRouteManager.pendingPairingPayload.value, isNull);
+        expect(
+          find.byKey(const Key('dashboard_pending_pairing_banner')),
+          findsNothing,
+        );
       },
     );
   });

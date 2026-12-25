@@ -267,7 +267,15 @@ mixin _InMemoryChartOps on _InMemoryDatabaseServiceBase {
     }
     chart['needsPairing'] = false;
     chart['decryptionError'] = false;
+    _chartId = payload.chartId;
+    if (_currentUser != null) {
+      _users[_currentUser!.uid]?['chartId'] = payload.chartId;
+      _authController.add(_currentUser);
+    }
     _emitCharts();
+    _emitCycles();
+    _emitSupplements();
+    _emitSupplementLogs();
   }
 
   @override

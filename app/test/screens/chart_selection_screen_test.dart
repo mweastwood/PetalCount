@@ -78,6 +78,11 @@ class MockChartSelectionDatabaseService extends InMemoryDatabaseService {
   }
 
   @override
+  Future<void> acceptChartPairingPayload(PairingPayload payload) async {
+    currentChartIdOverride = payload.chartId;
+  }
+
+  @override
   Future<void> createChart() async {
     if (shouldFailCreateChart) {
       throw Exception('Failed to create chart');
@@ -745,25 +750,66 @@ void main() {
     );
 
     testWidgets(
-      'renders pending pairing link banner when AppRouteManager.pendingPairingPayload is set',
+      'renders pending pairing link banner, supports Dismiss, and pops stack after unlock',
       (WidgetTester tester) async {
-        AppRouteManager.pendingPairingPayload.value = PairingPayload(
+        final payload = PairingPayload(
           chartId: 'enc_unpaired',
           keyId: '55555555-5555-4555-8555-555555555555',
           chartKeyBytes: List.filled(32, 3),
         );
+        AppRouteManager.pendingPairingPayload.value = payload;
         addTearDown(AppRouteManager.clearPendingPairingPayload);
 
-        await tester.pumpWidget(buildTestApp());
+        testDb.availableChartsToReturn = [
+          {
+            'id': 'enc_unpaired',
+            'encryptionVersion': 1,
+            'isEncrypted': true,
+            'needsPairing': true,
+            'decryptionError': false,
+            'displayTitle': 'Encrypted Chart (Pairing Needed)',
+            'collaboratorLabels': const <String, String>{},
+          },
+        ];
+        testDb.currentChartIdOverride = 'chart_existing';
+
+        await tester.pumpWidget(buildTestApp(pushRoute: true));
+        await tester.tap(find.text('Open Chart Selection'));
         await tester.pumpAndSettle();
 
         expect(
           find.byKey(const Key('pending_pairing_link_card')),
           findsOneWidget,
         );
+
+        // Dismiss clears pendingPairingPayload and hides banner.
+        await tester.tap(
+          find.byKey(const Key('dismiss_pending_pairing_button')),
+        );
+        await tester.pumpAndSettle();
+        expect(AppRouteManager.pendingPairingPayload.value, isNull);
+        expect(
+          find.byKey(const Key('pending_pairing_link_card')),
+          findsNothing,
+        );
+
+        // Re-set payload, tap Unlock, submit pairing -> both screens pop back to root.
+        AppRouteManager.pendingPairingPayload.value = payload;
+        await tester.pumpAndSettle();
+
         await tester.tap(find.byKey(const Key('open_pending_pairing_button')));
         await tester.pumpAndSettle();
         expect(find.text('Pair Encrypted Chart'), findsOneWidget);
+
+        final submitFinder = find.byKey(
+          const Key('submit_pairing_code_button'),
+        );
+        await tester.ensureVisible(submitFinder);
+        await tester.tap(submitFinder);
+        await tester.pumpAndSettle();
+
+        expect(find.byType(ChartSelectionScreen), findsNothing);
+        expect(find.text('Open Chart Selection'), findsOneWidget);
       },
     );
   });

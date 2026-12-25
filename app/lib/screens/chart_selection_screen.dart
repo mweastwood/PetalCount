@@ -276,6 +276,17 @@ class _ChartSelectionScreenState extends State<ChartSelectionScreen> {
                     if (pendingPayload == null) {
                       return const SizedBox.shrink();
                     }
+                    Map<String, dynamic>? matchingChart;
+                    for (final chart in charts) {
+                      if (chart['id'] == pendingPayload.chartId) {
+                        matchingChart = chart;
+                        break;
+                      }
+                    }
+                    final isRecovery =
+                        matchingChart != null &&
+                        matchingChart['needsPairing'] != true &&
+                        matchingChart['decryptionError'] == true;
                     return Padding(
                       padding: const EdgeInsets.only(bottom: 16.0),
                       child: Card(
@@ -299,18 +310,40 @@ class _ChartSelectionScreenState extends State<ChartSelectionScreen> {
                               color: theme.colorScheme.onPrimaryContainer,
                             ),
                           ),
-                          trailing: FilledButton(
-                            key: const Key('open_pending_pairing_button'),
-                            onPressed: () {
-                              Navigator.of(context).push(
-                                MaterialPageRoute(
-                                  builder: (_) => ChartPairingPendingScreen(
-                                    chartId: pendingPayload.chartId,
-                                  ),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              TextButton(
+                                key: const Key(
+                                  'dismiss_pending_pairing_button',
                                 ),
-                              );
-                            },
-                            child: const Text('Unlock'),
+                                onPressed:
+                                    AppRouteManager.clearPendingPairingPayload,
+                                child: const Text('Dismiss'),
+                              ),
+                              const SizedBox(width: 4),
+                              FilledButton(
+                                key: const Key('open_pending_pairing_button'),
+                                onPressed: () async {
+                                  final paired = await Navigator.of(context)
+                                      .push<bool>(
+                                        MaterialPageRoute(
+                                          builder: (_) =>
+                                              ChartPairingPendingScreen(
+                                                chartId: pendingPayload.chartId,
+                                                isRecovery: isRecovery,
+                                              ),
+                                        ),
+                                      );
+                                  if (paired == true &&
+                                      context.mounted &&
+                                      Navigator.of(context).canPop()) {
+                                    Navigator.of(context).pop();
+                                  }
+                                },
+                                child: const Text('Unlock'),
+                              ),
+                            ],
                           ),
                         ),
                       ),

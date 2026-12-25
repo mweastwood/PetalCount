@@ -409,105 +409,111 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase, _FirebaseCryptoOps {
     final user = currentUser;
     if (user == null) return;
 
-    final chartRef = _db.collection('charts').doc(chartId);
+    await _withChartWriteLock(chartId, () async {
+      final chartRef = _db.collection('charts').doc(chartId);
 
-    final shouldDeleteAll = await _db.runTransaction<bool>((transaction) async {
-      final chartSnap = await transaction.get(chartRef);
-      if (!chartSnap.exists) return false;
+      final shouldDeleteAll = await _db.runTransaction<bool>((
+        transaction,
+      ) async {
+        final chartSnap = await transaction.get(chartRef);
+        if (!chartSnap.exists) return false;
 
-      final chartData = chartSnap.data();
-      final userIds = List<String>.from(chartData?['userIds'] ?? []);
-      final isEncryptedOrMigrating =
-          _FirebaseCryptoOps._hasChartEncryptionArtifacts(chartData);
+        final chartData = chartSnap.data();
+        final userIds = List<String>.from(chartData?['userIds'] ?? []);
+        final isEncryptedOrMigrating =
+            _FirebaseCryptoOps._hasChartEncryptionArtifacts(chartData);
 
-      if (userIds.length <= 1) {
-        throw Exception(
-          "Cannot leave a chart when you are the sole collaborator. Please delete the chart instead.",
-        );
-      }
-
-      userIds.remove(user.uid);
-
-      if (userIds.isEmpty) {
-        transaction.delete(chartRef);
-        return true;
-      }
-
-      if (isEncryptedOrMigrating) {
-        final updates = <String, dynamic>{
-          'userIds': userIds,
-          'keyRotationPending': true,
-        };
-        final rawWrappedKeys = chartData?['wrappedKeys'];
-        if (rawWrappedKeys is Map) {
-          final updatedWrappedKeys = Map<String, dynamic>.from(rawWrappedKeys)
-            ..remove(user.uid);
-          updates['wrappedKeys'] = updatedWrappedKeys;
-        }
-        // Best-effort removal of departing user's label from encrypted metadata
-        // (skipped gracefully if the departing collaborator was never paired).
-        if (chartData?['metadataCiphertext'] is Map &&
-            chartData?['encryptionVersion'] != null) {
-          try {
-            final crypto = await _resolveChartCrypto(
-              chartId,
-              chartData: chartData,
-            );
-            final metadata = await _decryptChartMetadata(
-              chartId: chartId,
-              rawMetadataCiphertext: chartData!['metadataCiphertext'],
-              crypto: crypto,
-            );
-            if (metadata.collaboratorLabels.containsKey(user.uid)) {
-              final updatedLabels = Map<String, String>.from(
-                metadata.collaboratorLabels,
-              )..remove(user.uid);
-              final updatedEnvelope = await _encryptChartMetadata(
-                chartId: chartId,
-                metadata: metadata.copyWith(collaboratorLabels: updatedLabels),
-                storedChartKey: crypto.storedChartKey!,
-              );
-              updates['metadataCiphertext'] = updatedEnvelope.toMap();
-            }
-          } catch (e) {
-            Services.logger.warning(
-              'Skipping encrypted collaborator label cleanup on leaveChart',
-              category: 'chart',
-              metadata: {'chartId': chartId},
-              error: e,
-            );
-          }
-        }
-        transaction.update(chartRef, updates);
-      } else {
-        final emails = DatabaseHelpers.parseChartEmails(chartData?['emails']);
-        final normalizedUserEmail = (user.email ?? '').trim().toLowerCase();
-        if (normalizedUserEmail.isNotEmpty) {
-          emails.removeWhere(
-            (emailEntry) =>
-                emailEntry.trim().toLowerCase() == normalizedUserEmail,
+        if (userIds.length <= 1) {
+          throw Exception(
+            "Cannot leave a chart when you are the sole collaborator. Please delete the chart instead.",
           );
         }
-        transaction.update(chartRef, {'userIds': userIds, 'emails': emails});
+
+        userIds.removeWhere((id) => id == user.uid);
+
+        if (userIds.isEmpty) {
+          transaction.delete(chartRef);
+          return true;
+        }
+
+        if (isEncryptedOrMigrating) {
+          final updates = <String, dynamic>{
+            'userIds': userIds,
+            'keyRotationPending': true,
+          };
+          final rawWrappedKeys = chartData?['wrappedKeys'];
+          if (rawWrappedKeys is Map) {
+            final updatedWrappedKeys = Map<String, dynamic>.from(rawWrappedKeys)
+              ..remove(user.uid);
+            updates['wrappedKeys'] = updatedWrappedKeys;
+          }
+          // Best-effort removal of departing user's label from encrypted metadata
+          // (skipped gracefully if the departing collaborator was never paired).
+          if (chartData?['metadataCiphertext'] is Map &&
+              chartData?['encryptionVersion'] != null) {
+            try {
+              final crypto = await _resolveChartCrypto(
+                chartId,
+                chartData: chartData,
+              );
+              final metadata = await _decryptChartMetadata(
+                chartId: chartId,
+                rawMetadataCiphertext: chartData!['metadataCiphertext'],
+                crypto: crypto,
+              );
+              if (metadata.collaboratorLabels.containsKey(user.uid)) {
+                final updatedLabels = Map<String, String>.from(
+                  metadata.collaboratorLabels,
+                )..remove(user.uid);
+                final updatedEnvelope = await _encryptChartMetadata(
+                  chartId: chartId,
+                  metadata: metadata.copyWith(
+                    collaboratorLabels: updatedLabels,
+                  ),
+                  storedChartKey: crypto.storedChartKey!,
+                );
+                updates['metadataCiphertext'] = updatedEnvelope.toMap();
+              }
+            } catch (e) {
+              Services.logger.warning(
+                'Skipping encrypted collaborator label cleanup on leaveChart',
+                category: 'chart',
+                metadata: {'chartId': chartId},
+                error: e,
+              );
+            }
+          }
+          transaction.update(chartRef, updates);
+        } else {
+          final emails = DatabaseHelpers.parseChartEmails(chartData?['emails']);
+          final normalizedUserEmail = (user.email ?? '').trim().toLowerCase();
+          if (normalizedUserEmail.isNotEmpty) {
+            emails.removeWhere(
+              (emailEntry) =>
+                  emailEntry.trim().toLowerCase() == normalizedUserEmail,
+            );
+          }
+          transaction.update(chartRef, {'userIds': userIds, 'emails': emails});
+        }
+
+        return false;
+      });
+
+      if (shouldDeleteAll) {
+        final toDelete = await _collectChartSubcollectionRefs(chartRef);
+        await _deleteDocumentsInBatches(toDelete);
       }
 
-      return false;
+      _evictChartCaches(chartId);
+
+      if (_cachedChartId == chartId) {
+        await _db.collection('users').doc(user.uid).set({
+          'chartId': null,
+        }, SetOptions(merge: true));
+        _cachedChartId = null;
+        _authController.add(user);
+      }
     });
-
-    if (shouldDeleteAll) {
-      final toDelete = await _collectChartSubcollectionRefs(chartRef);
-      await _deleteDocumentsInBatches(toDelete);
-    }
-
-    _evictChartCaches(chartId);
-
-    if (_cachedChartId == chartId) {
-      await _db.collection('users').doc(user.uid).set({
-        'chartId': null,
-      }, SetOptions(merge: true));
-      _cachedChartId = null;
-      _authController.add(user);
-    }
   }
 
   @override
@@ -519,7 +525,23 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase, _FirebaseCryptoOps {
       );
     }
 
-    final crypto = await _resolveChartCrypto(chartId, forWrite: true);
+    final chartSnap = await _db.collection('charts').doc(chartId).get();
+    final chartData = chartSnap.exists ? chartSnap.data() : null;
+    if (chartData != null) {
+      final rawPrev = chartData['rotationPreviousKeys'];
+      if (rawPrev is Map && rawPrev.isNotEmpty) {
+        throw const ChartEncryptionException(
+          'A chart key rotation is still in progress. Finish rotating the '
+          'chart key before sharing a pairing code.',
+        );
+      }
+    }
+
+    final crypto = await _resolveChartCrypto(
+      chartId,
+      forWrite: true,
+      chartData: chartData,
+    );
     if (!crypto.isEncrypted) {
       throw const ChartEncryptionException(
         'Only end-to-end encrypted charts support pairing codes.',
@@ -544,6 +566,13 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase, _FirebaseCryptoOps {
     if (user == null) {
       throw const ChartEncryptionException(
         'Sign in is required to pair an encrypted chart.',
+      );
+    }
+
+    if (!PairingPayload.isValidIdentifierSegment(payload.chartId) ||
+        !PairingPayload.isValidIdentifierSegment(payload.keyId)) {
+      throw const ChartEncryptionException(
+        'Invalid pairing payload identifier.',
       );
     }
 
@@ -663,17 +692,22 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase, _FirebaseCryptoOps {
       transaction.update(chartRef, updates);
     });
 
-    if (_canCacheForUser(user.uid, generation)) {
-      _cachedChartKeys[chartId] = storedKey;
-      _cachedChartEncryptionVersions[chartId] =
-          EncryptedEnvelope.currentVersion;
-      await _persistChartKeyBestEffort(
-        chartId: chartId,
-        keyId: payload.keyId,
-        key: payloadKey,
-        generation: generation,
-        uid: user.uid,
-      );
+    if (!_canCacheForUser(user.uid, generation)) {
+      return;
+    }
+
+    _cachedChartKeys[chartId] = storedKey;
+    _cachedChartEncryptionVersions[chartId] = EncryptedEnvelope.currentVersion;
+    await _persistChartKeyBestEffort(
+      chartId: chartId,
+      keyId: payload.keyId,
+      key: payloadKey,
+      generation: generation,
+      uid: user.uid,
+    );
+
+    if (!_canCacheForUser(user.uid, generation)) {
+      return;
     }
 
     await _db.collection('users').doc(user.uid).set({
@@ -704,6 +738,8 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase, _FirebaseCryptoOps {
       'Unable to decrypt document encrypted under unknown keyId ${envelope.keyId}.',
     );
   }
+
+  static const int _rotationActiveLogPriority = 1 << 30;
 
   @override
   Future<void> rotateChartKey(String chartId) async {
@@ -745,14 +781,21 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase, _FirebaseCryptoOps {
       }
 
       final candidateKeys = <_ChartCryptoState>[oldCrypto];
-      final seenKeyIds = <String>{oldCrypto.keyId};
-      final previousCryptos = await _unwrapRotationPreviousKeys(
+      final keyPriorityByKeyId = <String, int>{
+        oldCrypto.keyId: _rotationActiveLogPriority,
+      };
+      var maxStagedSeq = 0;
+      final previousEntries = await _unwrapRotationPreviousKeys(
         chartId: chartId,
         chartData: chartData,
       );
-      for (final previousCrypto in previousCryptos) {
-        if (seenKeyIds.add(previousCrypto.keyId)) {
-          candidateKeys.add(previousCrypto);
+      for (final entry in previousEntries) {
+        if (entry.stagedSeq > maxStagedSeq) {
+          maxStagedSeq = entry.stagedSeq;
+        }
+        if (!keyPriorityByKeyId.containsKey(entry.crypto.keyId)) {
+          candidateKeys.add(entry.crypto);
+          keyPriorityByKeyId[entry.crypto.keyId] = entry.stagedSeq;
         }
       }
 
@@ -845,7 +888,7 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase, _FirebaseCryptoOps {
 
       // Track precedence per dateKey so if an interrupted rotation left both an
       // older key's log doc and a newer active key's log doc for the same date,
-      // the active key's document always wins (priority: active=2 > prev=1 > legacy=0).
+      // the highest-precedence key always wins (active > latest stagedSeq > legacy).
       final decryptedLogsByDateKey = <String, DailySupplementLog>{};
       final decryptedLogPriority = <String, int>{};
       final oldLogDocIds = <String>[];
@@ -882,7 +925,7 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase, _FirebaseCryptoOps {
             );
           }
           final dateKey = log.date.dateKey;
-          final priority = matchingKey.keyId == oldCrypto.keyId ? 2 : 1;
+          final priority = keyPriorityByKeyId[matchingKey.keyId] ?? 1;
           if (priority >= (decryptedLogPriority[dateKey] ?? -1)) {
             decryptedLogsByDateKey[dateKey] = log;
             decryptedLogPriority[dateKey] = priority;
@@ -925,7 +968,8 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase, _FirebaseCryptoOps {
         aad: _FirebaseCryptoOps._chartMetadataAad(chartId),
       );
 
-      final subcollectionOps = <void Function(WriteBatch batch)>[];
+      final subcollectionMutations =
+          <({DocumentReference ref, Map<String, dynamic>? setPayload})>[];
 
       for (final cycle in decryptedCycles) {
         final aad = _FirebaseCryptoOps._cycleDocAad(chartId, cycle.id);
@@ -940,9 +984,10 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase, _FirebaseCryptoOps {
           key: newChartKey,
           aad: aad,
         );
-        final ref = chartRef.collection('cycles').doc(cycle.id);
-        final payload = env.toMap();
-        subcollectionOps.add((batch) => batch.set(ref, payload));
+        subcollectionMutations.add((
+          ref: chartRef.collection('cycles').doc(cycle.id),
+          setPayload: env.toMap(),
+        ));
       }
 
       for (final item in decryptedSupplements) {
@@ -958,9 +1003,10 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase, _FirebaseCryptoOps {
           key: newChartKey,
           aad: aad,
         );
-        final ref = chartRef.collection('supplements').doc(item.id);
-        final payload = env.toMap();
-        subcollectionOps.add((batch) => batch.set(ref, payload));
+        subcollectionMutations.add((
+          ref: chartRef.collection('supplements').doc(item.id),
+          setPayload: env.toMap(),
+        ));
       }
 
       final newLogDocIds = <String>{};
@@ -984,43 +1030,73 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase, _FirebaseCryptoOps {
           key: newChartKey,
           aad: aad,
         );
-        final ref = chartRef.collection('supplementLogs').doc(newDocId);
-        final payload = env.toMap();
-        subcollectionOps.add((batch) => batch.set(ref, payload));
+        subcollectionMutations.add((
+          ref: chartRef.collection('supplementLogs').doc(newDocId),
+          setPayload: env.toMap(),
+        ));
       }
 
       for (final oldDocId in oldLogDocIds) {
         if (!newLogDocIds.contains(oldDocId)) {
-          final oldRef = chartRef.collection('supplementLogs').doc(oldDocId);
-          subcollectionOps.add((batch) => batch.delete(oldRef));
+          subcollectionMutations.add((
+            ref: chartRef.collection('supplementLogs').doc(oldDocId),
+            setPayload: null,
+          ));
         }
       }
 
-      final finalChartUpdates = <String, dynamic>{
-        'keyId': newKeyId,
-        'wrappedKeys': {user.uid: newWrappedKey.toMap()},
-        'metadataCiphertext': newMetadataEnvelope.toMap(),
-        'keyRotationPending': false,
-        'rotationPreviousKeys': null,
-      };
-
-      // 4. Commit atomically in a single WriteBatch when <= 450 ops; otherwise
-      //    stage `rotationPreviousKeys` (preserving any earlier interrupted
-      //    rotation keys) so even consecutive mid-batch crashes can resume
-      //    cleanly without data loss.
-      if (subcollectionOps.length + 1 <= 450) {
-        final atomicOps = <void Function(WriteBatch batch)>[
-          ...subcollectionOps,
-          (batch) => batch.update(chartRef, finalChartUpdates),
-        ];
-        await _commitBatchedWrites(atomicOps);
-      } else {
-        final stagedPreviousKeys = <String, dynamic>{};
-        if (chartData['rotationPreviousKeys'] is Map) {
-          stagedPreviousKeys.addAll(
-            Map<String, dynamic>.from(chartData['rotationPreviousKeys'] as Map),
+      // 4. Commit atomically with transactional CAS on `keyId` when <= 450 ops;
+      //    otherwise stage `rotationPreviousKeys` + `keyRotationPending: true`
+      //    under a CAS transaction, commit subcollection batches, and finalize
+      //    via a second CAS transaction so concurrent rotations/leaves cannot
+      //    interleave or clobber state.
+      if (subcollectionMutations.length + 1 <= 450) {
+        await _db.runTransaction((transaction) async {
+          final latestSnap = await transaction.get(chartRef);
+          if (!latestSnap.exists || latestSnap.data() == null) {
+            throw const ChartEncryptionException('Chart not found.');
+          }
+          final latestData = latestSnap.data()!;
+          final latestUserIds = List<String>.from(
+            latestData['userIds'] ?? const [],
           );
-        }
+          if (!latestUserIds.contains(user.uid)) {
+            throw const ChartEncryptionException(
+              'Only chart members can rotate the chart encryption key.',
+            );
+          }
+          if (latestData['encryptionState'] == 'migrating') {
+            throw const ChartEncryptionException(
+              'Cannot rotate chart key while encryption migration is in progress.',
+            );
+          }
+          final latestKeyId = (latestData['keyId'] as String?)?.trim() ?? '';
+          if (latestKeyId != oldCrypto.keyId) {
+            throw const ChartEncryptionException(
+              'Chart key changed concurrently. Please retry key rotation.',
+            );
+          }
+          final latestMemberSet = latestUserIds.toSet();
+          final collaboratorLeftConcurrently = !latestMemberSet.containsAll(
+            memberSet,
+          );
+
+          for (final mutation in subcollectionMutations) {
+            if (mutation.setPayload != null) {
+              transaction.set(mutation.ref, mutation.setPayload!);
+            } else {
+              transaction.delete(mutation.ref);
+            }
+          }
+          transaction.update(chartRef, {
+            'keyId': newKeyId,
+            'wrappedKeys': {user.uid: newWrappedKey.toMap()},
+            'metadataCiphertext': newMetadataEnvelope.toMap(),
+            'keyRotationPending': collaboratorLeftConcurrently,
+            'rotationPreviousKeys': null,
+          });
+        });
+      } else {
         final oldWrappedKeys = chartData['wrappedKeys'] is Map
             ? Map<String, dynamic>.from(chartData['wrappedKeys'] as Map)
             : <String, dynamic>{};
@@ -1041,21 +1117,91 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase, _FirebaseCryptoOps {
           );
           oldWrapMap = rewrappedOld.toMap();
         }
-        stagedPreviousKeys[oldCrypto.keyId] = {
-          'wrappedKey': oldWrapMap,
-          'ownerUid': user.uid,
-        };
 
-        await chartRef.update({
-          'keyId': newKeyId,
-          'wrappedKeys': {user.uid: newWrappedKey.toMap()},
-          'metadataCiphertext': newMetadataEnvelope.toMap(),
-          'rotationPreviousKeys': stagedPreviousKeys,
+        await _db.runTransaction((transaction) async {
+          final latestSnap = await transaction.get(chartRef);
+          if (!latestSnap.exists || latestSnap.data() == null) {
+            throw const ChartEncryptionException('Chart not found.');
+          }
+          final latestData = latestSnap.data()!;
+          final latestUserIds = List<String>.from(
+            latestData['userIds'] ?? const [],
+          );
+          if (!latestUserIds.contains(user.uid)) {
+            throw const ChartEncryptionException(
+              'Only chart members can rotate the chart encryption key.',
+            );
+          }
+          if (latestData['encryptionState'] == 'migrating') {
+            throw const ChartEncryptionException(
+              'Cannot rotate chart key while encryption migration is in progress.',
+            );
+          }
+          final latestKeyId = (latestData['keyId'] as String?)?.trim() ?? '';
+          if (latestKeyId != oldCrypto.keyId) {
+            throw const ChartEncryptionException(
+              'Chart key changed concurrently. Please retry key rotation.',
+            );
+          }
+
+          final stagedPreviousKeys = <String, dynamic>{};
+          var latestMaxSeq = maxStagedSeq;
+          if (latestData['rotationPreviousKeys'] is Map) {
+            final existingPrev = Map<String, dynamic>.from(
+              latestData['rotationPreviousKeys'] as Map,
+            );
+            for (final entry in existingPrev.entries) {
+              stagedPreviousKeys[entry.key] = entry.value;
+              if (entry.value is Map && entry.value['stagedSeq'] is int) {
+                final seq = entry.value['stagedSeq'] as int;
+                if (seq > latestMaxSeq) latestMaxSeq = seq;
+              }
+            }
+          }
+          stagedPreviousKeys[oldCrypto.keyId] = {
+            'wrappedKey': oldWrapMap,
+            'ownerUid': user.uid,
+            'stagedSeq': latestMaxSeq + 1,
+          };
+
+          transaction.update(chartRef, {
+            'keyId': newKeyId,
+            'wrappedKeys': {user.uid: newWrappedKey.toMap()},
+            'metadataCiphertext': newMetadataEnvelope.toMap(),
+            'keyRotationPending': true,
+            'rotationPreviousKeys': stagedPreviousKeys,
+          });
         });
+
+        final subcollectionOps = <void Function(WriteBatch batch)>[
+          for (final mutation in subcollectionMutations)
+            if (mutation.setPayload != null)
+              (batch) => batch.set(mutation.ref, mutation.setPayload!)
+            else
+              (batch) => batch.delete(mutation.ref),
+        ];
         await _commitBatchedWrites(subcollectionOps);
-        await chartRef.update({
-          'keyRotationPending': false,
-          'rotationPreviousKeys': null,
+
+        await _db.runTransaction((transaction) async {
+          final latestSnap = await transaction.get(chartRef);
+          if (!latestSnap.exists || latestSnap.data() == null) return;
+          final latestData = latestSnap.data()!;
+          final latestKeyId = (latestData['keyId'] as String?)?.trim() ?? '';
+          if (latestKeyId != newKeyId) {
+            // Another rotation already superseded this one; do not clobber it.
+            return;
+          }
+          final latestUserIds = List<String>.from(
+            latestData['userIds'] ?? const [],
+          );
+          final latestMemberSet = latestUserIds.toSet();
+          final collaboratorLeftConcurrently = !latestMemberSet.containsAll(
+            memberSet,
+          );
+          transaction.update(chartRef, {
+            'keyRotationPending': collaboratorLeftConcurrently,
+            'rotationPreviousKeys': null,
+          });
         });
       }
 
