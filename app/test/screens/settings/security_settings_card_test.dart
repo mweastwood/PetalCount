@@ -188,5 +188,90 @@ void main() {
         expect(tester.widget<SwitchListTile>(switchFinder).value, isFalse);
       },
     );
+
+    testWidgets(
+      'shows Encryption Passkey tile when KeyManagerService is enforced and unlocked',
+      (WidgetTester tester) async {
+        final keyStore = InMemoryKeyStoreService();
+        final remoteStore = InMemoryUserKeyRemoteStore();
+        final passkeyKey = await PetalCrypto.generateRandomKey();
+        final passkeyPrf = _FakePasskeyPrfService(
+          outcome: PasskeyPrfRegistrationOutcome(
+            status: PasskeyPrfStatus.succeeded,
+            credentialId: 'cred_settings_1',
+            prfSalt: 'salt_settings_1',
+            rpId: 'petal-count-dev.web.app',
+            wrappingKey: passkeyKey,
+          ),
+        );
+        final keyManager = KeyManagerService(
+          keyStore: keyStore,
+          passkeyPrf: passkeyPrf,
+          remoteStore: remoteStore,
+        );
+        addTearDown(() {
+          keyStore.dispose();
+          keyManager.dispose();
+        });
+
+        final draft = await keyManager.createSetupDraft('uid_settings');
+        await keyManager.completeSetup(draft: draft);
+        expect(keyManager.activeProfile?.hasPasskeyWrap, isFalse);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SecuritySettingsCard(
+                keyStore: keyStore,
+                appLockService: const UnsupportedAppLockService(),
+                keyManager: keyManager,
+                idTokenProvider: () async => 'tok_settings',
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('passkey_settings_tile')), findsOneWidget);
+        expect(find.text('Add'), findsOneWidget);
+
+        await tester.tap(
+          find.byKey(const Key('enroll_passkey_settings_button')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(keyManager.activeProfile?.hasPasskeyWrap, isTrue);
+        expect(find.text('Replace'), findsOneWidget);
+      },
+    );
   });
+}
+
+class _FakePasskeyPrfService implements PasskeyPrfService {
+  final PasskeyPrfRegistrationOutcome outcome;
+
+  _FakePasskeyPrfService({required this.outcome});
+
+  @override
+  Future<bool> isPasskeySupported() async => true;
+
+  @override
+  Future<PasskeyPrfRegistrationOutcome> registerAndDeriveWrappingKey({
+    required String userId,
+    required String idToken,
+    String? rpId,
+    String? displayName,
+  }) async => outcome;
+
+  @override
+  Future<PasskeyPrfAuthOutcome> authenticateAndDeriveWrappingKey({
+    required String userId,
+    required String idToken,
+    String? rpId,
+    String? credentialId,
+    String? expectedPrfSalt,
+  }) async => const PasskeyPrfAuthOutcome(status: PasskeyPrfStatus.failed);
+
+  @override
+  void dispose() {}
 }

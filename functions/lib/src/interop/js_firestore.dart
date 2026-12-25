@@ -74,6 +74,68 @@ class JsFirestoreDatabase implements FirestoreDatabase {
       await ref.delete();
     }
   }
+
+  @override
+  Future<DocumentSnapshot?> consumeDocument(DocumentReference ref) async {
+    final jsRef = (ref as JsDocumentReference).rawJsRef;
+    final hasRunTransaction = _db is js.JsObject
+        ? _db.hasProperty('runTransaction')
+        : js_util.hasProperty(_db, 'runTransaction');
+    if (hasRunTransaction) {
+      DocumentSnapshot? consumedSnap;
+      final txCallback = js.allowInterop((dynamic tx) {
+        consumedSnap = null;
+        final getPromise = tx is js.JsObject
+            ? tx.callMethod('get', [jsRef])
+            : js_util.callMethod(tx, 'get', [unwrapJsObject(jsRef)]);
+        final txFuture = safePromiseToFuture<dynamic>(getPromise).then((snap) {
+          final parsed = JsDocumentSnapshot(snap, _adminRef);
+          if (!parsed.exists) {
+            return null;
+          }
+          if (tx is js.JsObject) {
+            tx.callMethod('delete', [jsRef]);
+          } else {
+            js_util.callMethod(tx, 'delete', [unwrapJsObject(jsRef)]);
+          }
+          consumedSnap = parsed;
+          return true;
+        });
+        return _futureToRawJsPromise(txFuture);
+      });
+      final promise = _db is js.JsObject
+          ? _db.callMethod('runTransaction', [txCallback])
+          : js_util.callMethod(_db, 'runTransaction', [txCallback]);
+      await safePromiseToFuture<dynamic>(promise);
+      return consumedSnap;
+    }
+
+    final snap = await ref.get();
+    if (!snap.exists) return null;
+    await ref.delete();
+    return snap;
+  }
+
+  dynamic _futureToRawJsPromise(Future<dynamic> future) {
+    final promiseCtor = js.context['Promise'];
+    final callResolve = js.context
+        .callMethod('eval', ['(function(r, v) { r(v); })']) as js.JsObject;
+    final callReject = js.context
+        .callMethod('eval', ['(function(r, e) { r(e); })']) as js.JsObject;
+    return js.JsObject(promiseCtor, [
+      js.allowInterop((resolve, reject) {
+        future.then(
+          (val) => callResolve.callMethod('call', [null, resolve, val]),
+          onError: (err, _) {
+            final jsErr = err is js.JsObject
+                ? err
+                : js.JsObject(js.context['Error'], [err.toString()]);
+            callReject.callMethod('call', [null, reject, jsErr]);
+          },
+        );
+      }),
+    ]);
+  }
 }
 
 class JsCollectionReference extends JsQuery implements CollectionReference {

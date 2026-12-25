@@ -116,6 +116,14 @@ class MockFirestoreDatabase implements FirestoreDatabase {
   Future<void> recursiveDelete(DocumentReference ref) async {
     recursiveDeletedRefs.add(ref);
   }
+
+  @override
+  Future<DocumentSnapshot?> consumeDocument(DocumentReference ref) async {
+    final snap = await ref.get();
+    if (!snap.exists) return null;
+    await ref.delete();
+    return snap;
+  }
 }
 
 class MockCollectionReference extends MockQuery implements CollectionReference {

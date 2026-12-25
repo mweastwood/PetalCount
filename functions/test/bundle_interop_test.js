@@ -173,6 +173,10 @@ async function runTests() {
   assert.strictEqual(typeof bundle.processDailyReminders, 'function');
   assert.strictEqual(typeof bundle.processCollaboratorFertilityNotification, 'function');
   assert.strictEqual(typeof bundle.getFirebaseAdminDb, 'function');
+  assert.strictEqual(typeof bundle.webAuthnRegisterOptions, 'function');
+  assert.strictEqual(typeof bundle.webAuthnRegisterVerify, 'function');
+  assert.strictEqual(typeof bundle.webAuthnAuthOptions, 'function');
+  assert.strictEqual(typeof bundle.webAuthnAuthVerify, 'function');
   console.log('  ✓ All Cloud Functions and direct test helpers are exported');
 
   // 2. Test getLocalTimeInfo via compiled JS bundle (uses Node V8 Intl.DateTimeFormat)
@@ -473,6 +477,250 @@ async function runTests() {
     assert.strictEqual(rawDb.id, 'default_mock_firestore_db');
     getFirestoreShouldFail = false;
     console.log('  ✓ getFirebaseAdminDb initializes and returns Firestore instance');
+  }
+
+  // 9. Test WebAuthn RP Cloud Functions end-to-end with real Node crypto ES256 (P-256) keypair
+  {
+    const nodeCrypto = require('crypto');
+    const store = new Map();
+
+    function makeDocRef(fullPath) {
+      const id = fullPath.split('/').pop();
+      return {
+        id,
+        __path: fullPath,
+        collection: (sub) => makeColRef(`${fullPath}/${sub}`),
+        get: async () => {
+          const val = store.get(fullPath);
+          return {
+            id,
+            exists: val !== undefined,
+            data: () => (val === undefined ? null : JSON.parse(JSON.stringify(val))),
+          };
+        },
+        set: async (data, opts) => {
+          if (opts && opts.merge && store.has(fullPath)) {
+            store.set(fullPath, { ...store.get(fullPath), ...data });
+          } else {
+            store.set(fullPath, JSON.parse(JSON.stringify(data)));
+          }
+        },
+        update: async (data) => {
+          if (!store.has(fullPath)) throw new Error('NOT_FOUND');
+          store.set(fullPath, { ...store.get(fullPath), ...data });
+        },
+        delete: async () => {
+          store.delete(fullPath);
+        },
+      };
+    }
+
+    function makeColRef(colPath) {
+      return {
+        doc: (id) => makeDocRef(`${colPath}/${id}`),
+        get: async () => {
+          const prefix = `${colPath}/`;
+          const docs = [];
+          for (const [k, v] of store.entries()) {
+            if (k.startsWith(prefix) && !k.slice(prefix.length).includes('/')) {
+              const id = k.slice(prefix.length);
+              docs.push({
+                id,
+                exists: true,
+                data: () => JSON.parse(JSON.stringify(v)),
+              });
+            }
+          }
+          return { empty: docs.length === 0, size: docs.length, docs };
+        },
+      };
+    }
+
+    currentMockDb = {
+      collection: (path) => makeColRef(path),
+      runTransaction: async (fn) => {
+        const tx = {
+          get: (ref) => ref.get(),
+          delete: (ref) => {
+            store.delete(ref.__path);
+          },
+        };
+        return await fn(tx);
+      },
+    };
+    verifyTokenBehavior = async (token) => {
+      if (token !== 'valid_webauthn_token') throw new Error('Invalid token');
+      return { uid: 'uid_webauthn_1', email: 'webauthn@example.com' };
+    };
+
+    const toB64Url = (buf) =>
+      Buffer.from(buf).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+    // Minimal CBOR encoder for test attestationObject
+    function encodeCbor(val) {
+      const parts = [];
+      const writeHeader = (major, len) => {
+        const p = major << 5;
+        if (len < 24) parts.push(Buffer.from([p | len]));
+        else if (len < 256) parts.push(Buffer.from([p | 24, len]));
+        else parts.push(Buffer.from([p | 25, (len >> 8) & 0xff, len & 0xff]));
+      };
+      if (typeof val === 'number') {
+        if (val >= 0) writeHeader(0, val);
+        else writeHeader(1, -1 - val);
+      } else if (Buffer.isBuffer(val)) {
+        writeHeader(2, val.length);
+        parts.push(val);
+      } else if (typeof val === 'string') {
+        const b = Buffer.from(val, 'utf8');
+        writeHeader(3, b.length);
+        parts.push(b);
+      } else if (val instanceof Map) {
+        writeHeader(5, val.size);
+        for (const [k, v] of val.entries()) {
+          parts.push(encodeCbor(k), encodeCbor(v));
+        }
+      } else if (val && typeof val === 'object') {
+        const entries = Object.entries(val);
+        writeHeader(5, entries.length);
+        for (const [k, v] of entries) {
+          parts.push(encodeCbor(k), encodeCbor(v));
+        }
+      }
+      return Buffer.concat(parts);
+    }
+
+    const { publicKey, privateKey } = nodeCrypto.generateKeyPairSync('ec', {
+      namedCurve: 'P-256',
+    });
+    const jwk = publicKey.export({ format: 'jwk' });
+    const xBuf = Buffer.from(jwk.x, 'base64url');
+    const yBuf = Buffer.from(jwk.y, 'base64url');
+    const coseMap = new Map([
+      [1, 2],
+      [3, -7],
+      [-1, 1],
+      [-2, xBuf],
+      [-3, yBuf],
+    ]);
+    const rpId = 'petal-count-dev.web.app';
+    const rpIdHash = nodeCrypto.createHash('sha256').update(rpId).digest();
+    const credIdBuf = nodeCrypto.randomBytes(32);
+    const credId = toB64Url(credIdBuf);
+
+    // 9a. Register options
+    const regOptRes = createMockRes();
+    await bundle.webAuthnRegisterOptions(
+      {
+        method: 'POST',
+        headers: { authorization: 'Bearer valid_webauthn_token' },
+        body: { rpId },
+      },
+      regOptRes
+    );
+    assert.strictEqual(regOptRes.statusCode, 200);
+    assert.strictEqual(regOptRes.body.success, true);
+    const { challengeId: regChallengeId, prfSalt } = regOptRes.body;
+    const regChallenge = regOptRes.body.options.challenge;
+
+    // 9b. Register verify
+    const regClientData = Buffer.from(
+      JSON.stringify({
+        type: 'webauthn.create',
+        challenge: regChallenge,
+        origin: `https://${rpId}`,
+      })
+    );
+    const regAuthData = Buffer.concat([
+      rpIdHash,
+      Buffer.from([0x45, 0, 0, 0, 0]), // UP | UV | AT, signCount=0
+      Buffer.alloc(16),
+      Buffer.from([(credIdBuf.length >> 8) & 0xff, credIdBuf.length & 0xff]),
+      credIdBuf,
+      encodeCbor(coseMap),
+    ]);
+    const attObj = encodeCbor({ fmt: 'none', attStmt: {}, authData: regAuthData });
+
+    const regVerifyRes = createMockRes();
+    await bundle.webAuthnRegisterVerify(
+      {
+        method: 'POST',
+        headers: { authorization: 'Bearer valid_webauthn_token' },
+        body: {
+          challengeId: regChallengeId,
+          prfEnabled: true,
+          credential: {
+            id: credId,
+            rawId: credId,
+            response: {
+              clientDataJSON: toB64Url(regClientData),
+              attestationObject: toB64Url(attObj),
+              transports: ['internal'],
+            },
+          },
+        },
+      },
+      regVerifyRes
+    );
+    assert.strictEqual(regVerifyRes.statusCode, 200);
+    assert.strictEqual(regVerifyRes.body.verified, true);
+    assert.strictEqual(regVerifyRes.body.prfSalt, prfSalt);
+
+    // 9c. Auth options
+    const authOptRes = createMockRes();
+    await bundle.webAuthnAuthOptions(
+      {
+        method: 'POST',
+        headers: { authorization: 'Bearer valid_webauthn_token' },
+        body: { rpId },
+      },
+      authOptRes
+    );
+    assert.strictEqual(authOptRes.statusCode, 200);
+    assert.strictEqual(authOptRes.body.prfSalt, prfSalt);
+    const authChallengeId = authOptRes.body.challengeId;
+    const authChallenge = authOptRes.body.options.challenge;
+
+    // 9d. Auth verify with real ES256 DER signature
+    const authClientData = Buffer.from(
+      JSON.stringify({
+        type: 'webauthn.get',
+        challenge: authChallenge,
+        origin: `https://${rpId}`,
+      })
+    );
+    const authData = Buffer.concat([
+      rpIdHash,
+      Buffer.from([0x05, 0, 0, 0, 1]), // UP | UV, signCount=1
+    ]);
+    const clientDataHash = nodeCrypto.createHash('sha256').update(authClientData).digest();
+    const signedData = Buffer.concat([authData, clientDataHash]);
+    const signature = nodeCrypto.sign('sha256', signedData, privateKey);
+
+    const authVerifyRes = createMockRes();
+    await bundle.webAuthnAuthVerify(
+      {
+        method: 'POST',
+        headers: { authorization: 'Bearer valid_webauthn_token' },
+        body: {
+          challengeId: authChallengeId,
+          credential: {
+            id: credId,
+            rawId: credId,
+            response: {
+              clientDataJSON: toB64Url(authClientData),
+              authenticatorData: toB64Url(authData),
+              signature: toB64Url(signature),
+            },
+          },
+        },
+      },
+      authVerifyRes
+    );
+    assert.strictEqual(authVerifyRes.statusCode, 200);
+    assert.strictEqual(authVerifyRes.body.verified, true);
+    assert.strictEqual(authVerifyRes.body.credentialId, credId);
+    console.log('  ✓ WebAuthn RP endpoints verify real ES256 (P-256) registration & assertion via Node crypto');
   }
 
   console.log('All PetalCount bundle interop tests passed!');

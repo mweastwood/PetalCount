@@ -1,4 +1,7 @@
 import 'dart:io';
+import 'dart:typed_data';
+import 'package:core/core.dart';
+import 'package:cryptography/cryptography.dart';
 
 final Map<String, String?> _testEnvOverrides = {};
 
@@ -140,4 +143,40 @@ int _resolveUtcOffsetMinutes(DateTime utc, String timeZone) {
   final month = shifted.month.toString().padLeft(2, '0');
   final day = shifted.day.toString().padLeft(2, '0');
   return (hour: shifted.hour, dateKey: '$year-$month-$day');
+}
+
+Uint8List randomSecureBytes(int length) => PetalCrypto.randomBytes(length);
+
+Future<Uint8List> sha256Bytes(List<int> data) async {
+  final digest = await Sha256().hash(data);
+  return Uint8List.fromList(digest.bytes);
+}
+
+Future<bool> verifyWebAuthnSignature({
+  required Map<String, dynamic> jwk,
+  required int coseAlg,
+  required List<int> signedData,
+  required List<int> signature,
+}) async {
+  if (coseAlg == -8 && jwk['kty'] == 'OKP' && jwk['crv'] == 'Ed25519') {
+    try {
+      final rawX = jwk['x'];
+      if (rawX is! String) return false;
+      final publicKeyBytes = PetalCrypto.decodeBase64Url(rawX);
+      if (publicKeyBytes.length != 32) return false;
+      return await Ed25519().verify(
+        signedData,
+        signature: Signature(
+          signature,
+          publicKey: SimplePublicKey(
+            publicKeyBytes,
+            type: KeyPairType.ed25519,
+          ),
+        ),
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+  return false;
 }

@@ -99,6 +99,36 @@ void main() {
     onCycleWriteNotifyCollaboratorsFn,
   );
 
+  // 3b. Authenticated WebAuthn Passkey PRF Relying Party HTTPS endpoints
+  const webAuthnOptions = <String, dynamic>{
+    'cors': true,
+    'memory': '256MiB',
+  };
+  exportFunction(
+    'webAuthnRegisterOptions',
+    onRequest(webAuthnOptions, (req, res) async {
+      await handleWebAuthnRegisterOptions(req, res);
+    }),
+  );
+  exportFunction(
+    'webAuthnRegisterVerify',
+    onRequest(webAuthnOptions, (req, res) async {
+      await handleWebAuthnRegisterVerify(req, res);
+    }),
+  );
+  exportFunction(
+    'webAuthnAuthOptions',
+    onRequest(webAuthnOptions, (req, res) async {
+      await handleWebAuthnAuthOptions(req, res);
+    }),
+  );
+  exportFunction(
+    'webAuthnAuthVerify',
+    onRequest(webAuthnOptions, (req, res) async {
+      await handleWebAuthnAuthVerify(req, res);
+    }),
+  );
+
   // 4. Direct helper exports for testing & interop verification parity
   exportFunction(
     'getLocalTimeInfo',

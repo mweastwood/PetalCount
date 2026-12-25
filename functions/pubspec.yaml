@@ -9,6 +9,7 @@ environment:
 dependencies:
   core:
     path: ../core
+  cryptography: ^2.9.0
   js: ^0.7.1
   meta: ^1.16.0
 

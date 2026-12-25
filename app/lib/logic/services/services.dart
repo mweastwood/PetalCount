@@ -5,13 +5,17 @@ import 'package:flutter/widgets.dart';
 import 'database_service.dart';
 import 'notification/notification_service.dart';
 import 'security/app_lock_service.dart';
+import 'security/key_manager_service.dart';
 import 'security/key_store_service.dart';
+import 'security/passkey_prf_service.dart';
 
 class Services {
   static DatabaseService db = InMemoryDatabaseService();
   static NotificationService notifications = InMemoryNotificationService();
   static KeyStoreService keyStore = InMemoryKeyStoreService();
   static AppLockService appLock = const UnsupportedAppLockService();
+  static PasskeyPrfService passkeyPrf = const UnsupportedPasskeyPrfService();
+  static KeyManagerService keyManager = NoOpKeyManagerService();
   static final AppLogger logger = AppLogger(
     logPrinter: (message) => debugPrint(message),
   );
@@ -22,6 +26,8 @@ class Services {
     NotificationService? notificationService,
     KeyStoreService? keyStoreService,
     AppLockService? appLockService,
+    PasskeyPrfService? passkeyPrfService,
+    KeyManagerService? keyManagerService,
   }) async {
     final binding = WidgetsFlutterBinding.ensureInitialized();
     final isRealAppBinding = binding is WidgetsFlutterBinding;
@@ -82,6 +88,24 @@ class Services {
     }
 
     try {
+      if (passkeyPrfService != null) {
+        passkeyPrf = passkeyPrfService;
+      } else if (isRealAppBinding) {
+        passkeyPrf = PluginPasskeyPrfService(logger: logger);
+      } else {
+        passkeyPrf = const UnsupportedPasskeyPrfService();
+      }
+    } catch (e, st) {
+      passkeyPrf = const UnsupportedPasskeyPrfService();
+      logger.error(
+        'Exception initializing PasskeyPrfService, falling back to UnsupportedPasskeyPrfService',
+        category: 'security',
+        error: e,
+        stackTrace: st,
+      );
+    }
+
+    try {
       if (dbService != null) {
         db = dbService;
       } else if (Firebase.apps.isNotEmpty) {
@@ -102,6 +126,30 @@ class Services {
       logger.error(
         'Exception initializing services, falling back to InMemoryDatabaseService',
         category: 'init',
+        error: e,
+        stackTrace: st,
+      );
+    }
+
+    try {
+      if (keyManagerService != null) {
+        keyManager = keyManagerService;
+      } else if (db is FirebaseDatabaseService) {
+        final fbDb = db as FirebaseDatabaseService;
+        keyManager = KeyManagerService(
+          keyStore: keyStore,
+          passkeyPrf: passkeyPrf,
+          remoteStore: FirestoreUserKeyRemoteStore(firestore: fbDb.firestore),
+          logger: logger,
+        );
+      } else {
+        keyManager = NoOpKeyManagerService();
+      }
+    } catch (e, st) {
+      keyManager = NoOpKeyManagerService();
+      logger.error(
+        'Exception initializing KeyManagerService, falling back to NoOpKeyManagerService',
+        category: 'security',
         error: e,
         stackTrace: st,
       );
@@ -129,11 +177,12 @@ class Services {
     }
   }
 
-  /// Centralized sign-out that always attempts to wipe cached cloud encryption
-  /// keys before signing out of [db], guaranteeing sign-out completes even if
-  /// key-store cleanup encounters a platform error.
+  /// Centralized sign-out that always locks in-memory keys and wipes cached
+  /// cloud encryption keys before signing out of [db], guaranteeing sign-out
+  /// completes even if key-store cleanup encounters a platform error.
   static Future<void> signOut() async {
     try {
+      keyManager.lock();
       await keyStore.clearCloudKeys();
     } catch (e, st) {
       logger.error(

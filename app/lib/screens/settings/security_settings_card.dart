@@ -9,8 +9,16 @@ import '../../logic/logic.dart';
 class SecuritySettingsCard extends StatefulWidget {
   final KeyStoreService? keyStore;
   final AppLockService? appLockService;
+  final KeyManagerService? keyManager;
+  final Future<String?> Function()? idTokenProvider;
 
-  const SecuritySettingsCard({super.key, this.keyStore, this.appLockService});
+  const SecuritySettingsCard({
+    super.key,
+    this.keyStore,
+    this.appLockService,
+    this.keyManager,
+    this.idTokenProvider,
+  });
 
   @override
   State<SecuritySettingsCard> createState() => _SecuritySettingsCardState();
@@ -19,12 +27,14 @@ class SecuritySettingsCard extends StatefulWidget {
 class _SecuritySettingsCardState extends State<SecuritySettingsCard> {
   late KeyStoreService _keyStore;
   late AppLockService _appLock;
+  late KeyManagerService _keyManager;
   StreamSubscription<bool>? _prefSub;
 
   bool _isSupported = false;
   bool _isEnabled = false;
   bool _isLoading = true;
   bool _isUpdating = false;
+  bool _isEnrollingPasskey = false;
   int _loadGeneration = 0;
 
   @override
@@ -37,7 +47,8 @@ class _SecuritySettingsCardState extends State<SecuritySettingsCard> {
   void didUpdateWidget(covariant SecuritySettingsCard oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.keyStore != widget.keyStore ||
-        oldWidget.appLockService != widget.appLockService) {
+        oldWidget.appLockService != widget.appLockService ||
+        oldWidget.keyManager != widget.keyManager) {
       _prefSub?.cancel();
       _bindServices();
     }
@@ -46,6 +57,7 @@ class _SecuritySettingsCardState extends State<SecuritySettingsCard> {
   void _bindServices() {
     _keyStore = widget.keyStore ?? Services.keyStore;
     _appLock = widget.appLockService ?? Services.appLock;
+    _keyManager = widget.keyManager ?? Services.keyManager;
     _isEnabled = _keyStore.cachedAppLockEnabled ?? false;
     _isLoading = true;
 
@@ -132,6 +144,50 @@ class _SecuritySettingsCardState extends State<SecuritySettingsCard> {
     }
   }
 
+  Future<void> _onEnrollPasskey() async {
+    if (_isEnrollingPasskey) return;
+    setState(() => _isEnrollingPasskey = true);
+    try {
+      final idToken = widget.idTokenProvider != null
+          ? await widget.idTokenProvider!()
+          : await Services.db.currentUser?.getIdToken();
+      if (!mounted) return;
+      if (idToken == null || idToken.trim().isEmpty) {
+        _showStatusSnackBar(
+          'Unable to verify your sign-in session. Please retry.',
+        );
+        return;
+      }
+
+      final outcome = await _keyManager.enrollPasskeyForUnlockedUser(
+        idToken: idToken,
+        displayName: Services.db.currentUser?.email,
+      );
+      if (!mounted) return;
+      if (outcome.isSucceeded) {
+        _showStatusSnackBar('Passkey registered for 1-tap encryption unlock.');
+      } else {
+        _showStatusSnackBar(
+          outcome.errorMessage ?? 'Passkey setup did not complete.',
+        );
+      }
+    } catch (e, st) {
+      Services.logger.error(
+        'Failed to enroll Passkey from Settings',
+        category: 'security',
+        error: e,
+        stackTrace: st,
+      );
+      if (mounted) {
+        _showStatusSnackBar('Unable to set up Passkey right now.');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isEnrollingPasskey = false);
+      }
+    }
+  }
+
   @override
   void dispose() {
     _prefSub?.cancel();
@@ -186,6 +242,50 @@ class _SecuritySettingsCardState extends State<SecuritySettingsCard> {
                   ? _onToggleAppLock
                   : null,
             ),
+            if (_keyManager.isEnforced &&
+                _keyManager.status == UserKeyStatus.unlocked)
+              ListenableBuilder(
+                listenable: _keyManager,
+                builder: (context, _) {
+                  final hasPasskey =
+                      _keyManager.activeProfile?.hasPasskeyWrap ?? false;
+                  return Column(
+                    children: [
+                      const Divider(height: 16),
+                      ListTile(
+                        key: const Key('passkey_settings_tile'),
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(
+                          hasPasskey
+                              ? Icons.verified_user_outlined
+                              : Icons.key_outlined,
+                          color: theme.colorScheme.primary,
+                        ),
+                        title: const Text('Encryption Passkey'),
+                        subtitle: Text(
+                          hasPasskey
+                              ? 'Enabled for 1-tap unlock on new devices.'
+                              : 'Not set up yet. Add a Passkey to unlock new '
+                                    'devices without typing your Recovery Key.',
+                        ),
+                        trailing: FilledButton.tonal(
+                          key: const Key('enroll_passkey_settings_button'),
+                          onPressed: _isEnrollingPasskey
+                              ? null
+                              : _onEnrollPasskey,
+                          child: Text(
+                            _isEnrollingPasskey
+                                ? 'Setting up...'
+                                : hasPasskey
+                                ? 'Replace'
+                                : 'Add',
+                          ),
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              ),
           ],
         ),
       ),
