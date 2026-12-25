@@ -195,7 +195,9 @@ class _ChartSelectionScreenState extends State<ChartSelectionScreen> {
                       final chartId = chart['id'] as String;
                       final isActive = currentChartId == chartId;
 
-                      final emails = List<String>.from(chart['emails'] ?? []);
+                      final emails = DatabaseHelpers.parseChartEmails(
+                        chart['emails'],
+                      );
                       final partners = emails
                           .where((e) => e != currentUserEmail)
                           .toList();

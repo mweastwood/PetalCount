@@ -36,7 +36,7 @@ mixin _InMemoryAuthUserOps on _InMemoryDatabaseServiceBase {
         userIds.add(uid);
         sharedChart['userIds'] = userIds;
       }
-      final emails = List<String>.from(sharedChart['emails'] ?? []);
+      final emails = DatabaseHelpers.parseChartEmails(sharedChart['emails']);
       if (!emails.contains(email)) {
         emails.add(email);
         sharedChart['emails'] = emails;
@@ -51,6 +51,16 @@ mixin _InMemoryAuthUserOps on _InMemoryDatabaseServiceBase {
     _emitCycles();
     _emitSupplements();
     _emitSupplementLogs();
+  }
+
+  @visibleForTesting
+  void setMockCurrentUser(User? user) {
+    _currentUser = user;
+    if (user != null) {
+      _users[user.uid] ??= {'uid': user.uid, 'email': user.email ?? ''};
+    }
+    _authController.add(_currentUser);
+    _emitCharts();
   }
 
   @override
