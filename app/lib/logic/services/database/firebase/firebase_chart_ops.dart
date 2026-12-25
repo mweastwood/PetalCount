@@ -26,7 +26,9 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase {
     await chartRef.set({
       'id': chartId,
       'userIds': [user.uid],
-      'emails': [user.email],
+      'emails': [
+        if (user.email != null && user.email!.trim().isNotEmpty) user.email!,
+      ],
       'reminderEnabled': true,
       if (userTimezone != null && userTimezone.isNotEmpty)
         'timezone': userTimezone,
@@ -278,7 +280,9 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase {
       if (!chartSnap.exists) return;
 
       final userIds = List<String>.from(chartSnap.data()?['userIds'] ?? []);
-      final emails = List<String>.from(chartSnap.data()?['emails'] ?? []);
+      final emails = DatabaseHelpers.parseChartEmails(
+        chartSnap.data()?['emails'],
+      );
 
       if (userIds.length <= 1) {
         throw Exception(
@@ -288,9 +292,12 @@ mixin _FirebaseChartOps on _FirebaseDatabaseServiceBase {
 
       userIds.remove(user.uid);
       final normalizedUserEmail = (user.email ?? '').trim().toLowerCase();
-      emails.removeWhere(
-        (emailEntry) => emailEntry.trim().toLowerCase() == normalizedUserEmail,
-      );
+      if (normalizedUserEmail.isNotEmpty) {
+        emails.removeWhere(
+          (emailEntry) =>
+              emailEntry.trim().toLowerCase() == normalizedUserEmail,
+        );
+      }
 
       if (userIds.isEmpty) {
         shouldDeleteAll = true;

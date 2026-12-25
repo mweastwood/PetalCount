@@ -9,7 +9,11 @@ mixin _InMemoryChartOps on _InMemoryDatabaseServiceBase {
     _charts[chartId] = {
       'id': chartId,
       'userIds': [_currentUser!.uid],
-      'emails': [_currentUser!.email],
+      'emails': [
+        if (_currentUser!.email != null &&
+            _currentUser!.email!.trim().isNotEmpty)
+          _currentUser!.email!,
+      ],
       'reminderEnabled': true,
       if (_userTimezone != null && _userTimezone!.isNotEmpty)
         'timezone': _userTimezone,
@@ -85,7 +89,9 @@ mixin _InMemoryChartOps on _InMemoryDatabaseServiceBase {
     final chartId = inv['chartId'] as String;
 
     _charts[chartId]?['userIds']?.add(user.uid);
-    _charts[chartId]?['emails']?.add(user.email);
+    if (user.email != null && user.email!.trim().isNotEmpty) {
+      (_charts[chartId]?['emails'] as List?)?.add(user.email!);
+    }
 
     _users[user.uid]!['chartId'] = chartId;
     _chartId = chartId;
@@ -127,12 +133,12 @@ mixin _InMemoryChartOps on _InMemoryDatabaseServiceBase {
   void setMockChartCollaborators(
     String chartId,
     List<String> userIds, {
-    List<String>? emails,
+    List<dynamic>? emails,
   }) {
     if (_charts.containsKey(chartId)) {
       _charts[chartId]!['userIds'] = List<String>.from(userIds);
       if (emails != null) {
-        _charts[chartId]!['emails'] = List<String>.from(emails);
+        _charts[chartId]!['emails'] = List<dynamic>.from(emails);
       }
       _emitCharts();
     }
@@ -200,7 +206,7 @@ mixin _InMemoryChartOps on _InMemoryDatabaseServiceBase {
     final chart = _charts[chartId];
     if (chart != null) {
       final userIds = List<String>.from(chart['userIds'] ?? []);
-      final emails = List<String>.from(chart['emails'] ?? []);
+      final emails = DatabaseHelpers.parseChartEmails(chart['emails']);
 
       if (userIds.length <= 1) {
         throw Exception(
@@ -212,9 +218,12 @@ mixin _InMemoryChartOps on _InMemoryDatabaseServiceBase {
       final normalizedUserEmail = (_currentUser!.email ?? '')
           .trim()
           .toLowerCase();
-      emails.removeWhere(
-        (emailEntry) => emailEntry.trim().toLowerCase() == normalizedUserEmail,
-      );
+      if (normalizedUserEmail.isNotEmpty) {
+        emails.removeWhere(
+          (emailEntry) =>
+              emailEntry.trim().toLowerCase() == normalizedUserEmail,
+        );
+      }
 
       if (userIds.isEmpty) {
         _charts.remove(chartId);

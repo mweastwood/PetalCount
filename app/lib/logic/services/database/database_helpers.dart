@@ -44,6 +44,14 @@ class DatabaseHelpers {
     return NotificationPreferences(dailyLoggingReminder: reminder);
   }
 
+  static List<String> parseChartEmails(Object? rawEmails) {
+    if (rawEmails is! List) return <String>[];
+    return rawEmails
+        .whereType<String>()
+        .where((email) => email.trim().isNotEmpty)
+        .toList();
+  }
+
   static Future<NotificationDispatchContext> resolveNotificationContext({
     required String uid,
     required String chartId,
